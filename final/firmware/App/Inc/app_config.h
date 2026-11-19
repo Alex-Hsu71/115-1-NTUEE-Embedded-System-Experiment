@@ -56,6 +56,12 @@
 #define FUSION_MIN_FRAMES      5
 #define FUSION_AGREE_RATIO     0.67f
 #define FUSION_WINDOW_MS       1000u
+/* Direction cone (angle + range). tdoa at a full-side source, measured on this
+ * board (docs/measurements/doa-lr.md); theory for 21 mm would be 61 us. */
+#define DOA_TDOA_ENDFIRE_US    47.0f
+#define FUSION_CONE_LO_PCT     0.10f       /* cone edges: weighted 10th..90th percentile */
+#define FUSION_CONE_HI_PCT     0.90f
+#define FUSION_CONE_MAX_DEG    120         /* wider than this -> angle unknown  */
 #define COOLDOWN_MS            1500u
 
 /* ---- BLE / monitor ---------------------------------------------------- */

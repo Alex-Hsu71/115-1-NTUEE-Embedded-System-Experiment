@@ -133,6 +133,92 @@ static void test_fusion_wrong_top_class(void)
   CHECK(!fired);
 }
 
+/* ---- direction cone ---------------------------------------------------- */
+
+static void test_cone_half_endfire_left(void)
+{
+  TEST_BEGIN("cone_half_endfire_left");
+  doa_cone_t c;
+  int n = fill(2000, 10, 0.5f * DOA_TDOA_ENDFIRE_US, 1);
+  CHECK(fusion_cone(frames, n, &c) == 1);
+  CHECK(c.center_deg == -30 && c.left_deg == -30 && c.right_deg == -30);
+}
+
+static void test_cone_broadside(void)
+{
+  TEST_BEGIN("cone_broadside");
+  doa_cone_t c;
+  int n = fill(2000, 10, 0.0f, 1);
+  CHECK(fusion_cone(frames, n, &c) == 1);
+  CHECK(c.center_deg == 0 && c.left_deg == 0 && c.right_deg == 0);
+}
+
+static void test_cone_clamps_beyond_endfire(void)
+{
+  TEST_BEGIN("cone_clamps_beyond_endfire");
+  doa_cone_t c;
+  int n = fill(2000, 10, -1.5f * DOA_TDOA_ENDFIRE_US, 1);
+  CHECK(fusion_cone(frames, n, &c) == 1);
+  CHECK(c.center_deg == 90 && c.left_deg == 90 && c.right_deg == 90);
+}
+
+static void test_cone_percentile_edges(void)
+{
+  TEST_BEGIN("cone_percentile_edges");
+  doa_cone_t c;
+  int n = fill(2000, 10, 0.0f, 1);
+  frames[3].tdoa_us = -DOA_TDOA_ENDFIRE_US;      /* 2 of 10 frames fully right */
+  frames[7].tdoa_us = -DOA_TDOA_ENDFIRE_US;
+  CHECK(fusion_cone(frames, n, &c) == 1);
+  CHECK(c.center_deg == 0 && c.left_deg == 0 && c.right_deg == 90);
+}
+
+static void test_cone_energy_weighted(void)
+{
+  TEST_BEGIN("cone_energy_weighted");
+  doa_cone_t c;
+  int n = fill(2000, 10, 0.0f, 1);
+  frames[0].tdoa_us = frames[1].tdoa_us = 0.5f * DOA_TDOA_ENDFIRE_US;
+  frames[0].energy_db = frames[1].energy_db = -20.0f;   /* 100x the others */
+  CHECK(fusion_cone(frames, n, &c) == 1);
+  CHECK(c.center_deg == -30);
+}
+
+static void test_cone_too_few_frames_unknown(void)
+{
+  TEST_BEGIN("cone_too_few_frames_unknown");
+  doa_cone_t c;
+  int n = fill(2000, 10, 10.0f, 0);
+  frames[0].valid = frames[1].valid = 1;
+  CHECK(fusion_cone(frames, n, &c) == 0);
+  CHECK(c.center_deg == FUSION_ANGLE_UNKNOWN && c.left_deg == FUSION_ANGLE_UNKNOWN &&
+        c.right_deg == FUSION_ANGLE_UNKNOWN);
+  CHECK(fusion_cone(frames, 0, &c) == 0);
+}
+
+static void test_cone_too_wide_unknown(void)
+{
+  TEST_BEGIN("cone_too_wide_unknown");
+  doa_cone_t c;
+  int n = fill(2000, 10, DOA_TDOA_ENDFIRE_US, 1);
+  for (int i = 0; i < 5; i++) frames[i].tdoa_us = -DOA_TDOA_ENDFIRE_US;
+  CHECK(fusion_cone(frames, n, &c) == 0);
+  CHECK(c.center_deg == FUSION_ANGLE_UNKNOWN);
+}
+
+static void test_event_carries_cone(void)
+{
+  TEST_BEGIN("event_carries_cone");
+  fusion_init();
+  kw_event_t ev;
+  int n = fill(5000, 40, 0.5f * DOA_TDOA_ENDFIRE_US, 1);
+  int fired = 0;
+  for (int k = 0; k < AVG_WINDOW_LEN && !fired; k++) fired = fusion_on_scores(hi, KWD_N_CLASSES, 5000, frames, n, &ev);
+  CHECK(fired);
+  CHECK(ev.dir == DIR_LEFT);
+  CHECK(ev.angle_deg == -30 && ev.angle_left_deg == -30 && ev.angle_right_deg == -30);
+}
+
 int main(void)
 {
   set_scores();
@@ -145,5 +231,13 @@ int main(void)
   test_fusion_needs_average();
   test_fusion_cooldown();
   test_fusion_wrong_top_class();
+  test_cone_half_endfire_left();
+  test_cone_broadside();
+  test_cone_clamps_beyond_endfire();
+  test_cone_percentile_edges();
+  test_cone_energy_weighted();
+  test_cone_too_few_frames_unknown();
+  test_cone_too_wide_unknown();
+  test_event_carries_cone();
   TEST_MAIN_END();
 }

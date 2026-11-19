@@ -9,11 +9,25 @@
 
 typedef enum { DIR_LEFT = 0, DIR_RIGHT = 1, DIR_UNCERTAIN = 2 } direction_t;
 
+/* Angles are degrees from broadside (perpendicular to the mic axis), negative
+ * = left, positive = right. Two mics cannot tell front from back, so every
+ * angle stands for itself and its front/back mirror image. */
+#define FUSION_ANGLE_UNKNOWN INT8_MIN
+
+typedef struct {
+  int8_t center_deg;   /* energy-weighted median                       */
+  int8_t left_deg;     /* left edge (FUSION_CONE_HI_PCT tdoa percentile)  */
+  int8_t right_deg;    /* right edge (FUSION_CONE_LO_PCT tdoa percentile) */
+} doa_cone_t;
+
 typedef struct {
   uint8_t     seq;
   direction_t dir;
   uint8_t     confidence;   /* 0..100: winning side's share of the vote weight */
   uint8_t     keyword_id;
+  int8_t      angle_deg;        /* cone center, or FUSION_ANGLE_UNKNOWN */
+  int8_t      angle_left_deg;   /* cone left edge                        */
+  int8_t      angle_right_deg;  /* cone right edge                       */
 } kw_event_t;
 
 void fusion_init(void);
@@ -22,6 +36,11 @@ void fusion_init(void);
  * LEFT, < -DOA_SIDE_THRESH_US votes RIGHT. UNCERTAIN if fewer than
  * FUSION_MIN_FRAMES votes or the winner's share is below FUSION_AGREE_RATIO. */
 direction_t fusion_vote(const doa_frame_t *frames, int n, uint8_t *confidence);
+
+/* Direction cone over the valid frames, energy-weighted. Returns 0 and sets
+ * all three angles to FUSION_ANGLE_UNKNOWN with fewer than FUSION_MIN_FRAMES
+ * valid frames or a cone wider than FUSION_CONE_MAX_DEG. */
+int fusion_cone(const doa_frame_t *frames, int n, doa_cone_t *cone);
 
 /* Feeds one inference result at audio time t_ms. frames may include frames
  * older than the window; only t_ms - FUSION_WINDOW_MS < frame.t_ms count.

@@ -70,7 +70,7 @@ int ble_app_init(void)
 
   /* service + 2 characteristics: 1 + 2*(decl + value + CCCD) = 7 records */
   if (aci_gatt_add_serv(UUID_TYPE_128, svc_uuid, PRIMARY_SERVICE, 7, &svc_handle)) return -6;
-  if (aci_gatt_add_char(svc_handle, UUID_TYPE_128, event_uuid, 4, CHAR_PROP_NOTIFY | CHAR_PROP_READ,
+  if (aci_gatt_add_char(svc_handle, UUID_TYPE_128, event_uuid, BLE_EVENT_LEN, CHAR_PROP_NOTIFY | CHAR_PROP_READ,
                         ATTR_PERMISSION_NONE, GATT_DONT_NOTIFY_EVENTS, 16, 0, &event_handle)) return -7;
   if (aci_gatt_add_char(svc_handle, UUID_TYPE_128, status_uuid, 4, CHAR_PROP_NOTIFY | CHAR_PROP_READ,
                         ATTR_PERMISSION_NONE, GATT_DONT_NOTIFY_EVENTS, 16, 0, &status_handle)) return -8;
@@ -90,10 +90,10 @@ void ble_app_process(void)
 
 int ble_app_send_event(const kw_event_t *ev)
 {
-  uint8_t b[4];
+  uint8_t b[BLE_EVENT_LEN];
   if (!connected) return -1;
   ble_encode_event(ev, b);
-  return aci_gatt_update_char_value(svc_handle, event_handle, 0, 4, b) ? -1 : 0;
+  return aci_gatt_update_char_value(svc_handle, event_handle, 0, BLE_EVENT_LEN, b) ? -1 : 0;
 }
 
 int ble_app_send_status(uint16_t uptime_s, uint8_t state)

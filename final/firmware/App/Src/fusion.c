@@ -42,6 +42,55 @@ direction_t fusion_vote(const doa_frame_t *frames, int n, uint8_t *confidence)
   return w_left > w_right ? DIR_LEFT : DIR_RIGHT;
 }
 
+static float tdoa_to_deg(float tdoa_us)
+{
+  float s = tdoa_us / DOA_TDOA_ENDFIRE_US;
+  if (s > 1.0f) s = 1.0f;
+  if (s < -1.0f) s = -1.0f;
+  return -asinf(s) * 57.2957795f;          /* tdoa > 0 = left = negative angle */
+}
+
+static int8_t round_deg(float d)
+{
+  return (int8_t)(d < 0.0f ? d - 0.5f : d + 0.5f);
+}
+
+int fusion_cone(const doa_frame_t *frames, int n, doa_cone_t *cone)
+{
+  static float ang[DOA_RING_LEN], w[DOA_RING_LEN];
+  int m = 0;
+  float total = 0.0f;
+
+  cone->center_deg = cone->left_deg = cone->right_deg = FUSION_ANGLE_UNKNOWN;
+  for (int i = 0; i < n && m < (int)DOA_RING_LEN; i++) {
+    if (!frames[i].valid) continue;
+    float a = tdoa_to_deg(frames[i].tdoa_us);
+    float wt = powf(10.0f, frames[i].energy_db / 10.0f);
+    int j = m++;                                 /* insertion sort by angle */
+    while (j > 0 && ang[j - 1] > a) { ang[j] = ang[j - 1]; w[j] = w[j - 1]; j--; }
+    ang[j] = a;
+    w[j] = wt;
+    total += wt;
+  }
+  if (m < FUSION_MIN_FRAMES || total <= 0.0f) return 0;
+
+  /* angle ascends left -> right; weighted percentiles of the angle */
+  const float pct[3] = { 1.0f - FUSION_CONE_HI_PCT, 0.5f, 1.0f - FUSION_CONE_LO_PCT };
+  float out[3];
+  for (int k = 0; k < 3; k++) {
+    float target = pct[k] * total * 0.99999f, cum = 0.0f;
+    int i = 0;
+    while (i < m - 1 && (cum += w[i]) < target) i++;
+    out[k] = ang[i];
+  }
+  if (out[2] - out[0] > (float)FUSION_CONE_MAX_DEG) return 0;
+
+  cone->left_deg = round_deg(out[0]);
+  cone->center_deg = round_deg(out[1]);
+  cone->right_deg = round_deg(out[2]);
+  return 1;
+}
+
 int fusion_on_scores(const int8_t *scores, int n_classes, uint32_t t_ms,
                      const doa_frame_t *frames, int n_frames, kw_event_t *ev)
 {
@@ -72,6 +121,11 @@ int fusion_on_scores(const int8_t *scores, int n_classes, uint32_t t_ms,
 
   ev->seq = next_seq++;
   ev->dir = fusion_vote(window, m, &ev->confidence);
+  doa_cone_t cone;
+  fusion_cone(window, m, &cone);
+  ev->angle_deg = cone.center_deg;
+  ev->angle_left_deg = cone.left_deg;
+  ev->angle_right_deg = cone.right_deg;
   ev->keyword_id = (uint8_t)KWD_TARGET_CLASS;
   have_event = 1;
   last_event_ms = t_ms;

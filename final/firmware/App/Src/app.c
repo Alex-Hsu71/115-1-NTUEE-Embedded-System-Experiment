@@ -515,8 +515,13 @@ static void BleTask(void *arg)
       last_event_tick = osKernelGetTickCount();
       int sent = (ble_init_rc == 0) && ble_app_send_event(&ev) == 0;
       if (!sent) ble_drop++;
-      uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u ble=%s\r\n", ev.seq, dir_name(ev.dir),
-                  ev.confidence, ev.keyword_id, sent ? "sent" : "dropped");
+      if (ev.angle_deg == FUSION_ANGLE_UNKNOWN)
+        uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u ang=? ble=%s\r\n", ev.seq, dir_name(ev.dir),
+                    ev.confidence, ev.keyword_id, sent ? "sent" : "dropped");
+      else
+        uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u ang=%d [%d,%d] ble=%s\r\n", ev.seq,
+                    dir_name(ev.dir), ev.confidence, ev.keyword_id, ev.angle_deg, ev.angle_left_deg,
+                    ev.angle_right_deg, sent ? "sent" : "dropped");
     }
 
     uint32_t now = osKernelGetTickCount();
