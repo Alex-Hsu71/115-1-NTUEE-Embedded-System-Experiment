@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "FreeRTOS.h"
 #include "task.h"
@@ -10,14 +11,40 @@
 #include "main.h"
 
 #include "app_config.h"
+#include "audio_capture.h"
+#include "doa.h"
+#include "doa_synth.h"
 #include "perf.h"
+#include "stats.h"
 
 extern UART_HandleTypeDef huart1;
 
 static osMutexId_t uart_mutex;
 static osThreadId_t monitor_task;
+static TaskHandle_t audio_task;
+
+/* ---- shared pipeline state (guarded by taskENTER_CRITICAL) ------------ */
+static doa_frame_t doa_ring[DOA_RING_LEN];
+static uint32_t    doa_ring_head;      /* next write index   */
+static uint32_t    doa_ring_count;
+
+static struct {
+  stage_stat_t doa;
+  uint32_t     valid_frames;
+  doa_frame_t  last_valid;
+} audio_stats;
+
+/* Latest block handed over by the DMA ISR. */
+static const int32_t *volatile pending_left;
+static const int32_t *volatile pending_right;
+static volatile uint32_t pending_block;
+
+/* User button (PC13): press count and the audio time of the last press. */
+static volatile uint32_t button_presses;
+static volatile uint32_t button_t_ms;
 
 static void MonitorTask(void *arg);
+static void AudioTask(void *arg);
 
 void uart_printf(const char *fmt, ...)
 {
@@ -33,30 +60,210 @@ void uart_printf(const char *fmt, ...)
   osMutexRelease(uart_mutex);
 }
 
+/* Formats v with one decimal into a static-free caller buffer (no printf float). */
+static const char *fmt1(char *out, size_t n, float v)
+{
+  long t = (long)(v * 10.0f + (v >= 0.0f ? 0.5f : -0.5f));
+  const char *sign = t < 0 ? "-" : "+";
+  if (t < 0) t = -t;
+  snprintf(out, n, "%s%ld.%ld", sign, t / 10, t % 10);
+  return out;
+}
+
+void doa_ring_copy_since(uint32_t t_from_ms, doa_frame_t *out, int max, int *n)
+{
+  int k = 0;
+  taskENTER_CRITICAL();
+  for (uint32_t i = 0; i < doa_ring_count && k < max; i++) {
+    uint32_t idx = (doa_ring_head + DOA_RING_LEN - doa_ring_count + i) % DOA_RING_LEN;
+    if (doa_ring[idx].t_ms > t_from_ms || (t_from_ms == 0)) out[k++] = doa_ring[idx];
+  }
+  taskEXIT_CRITICAL();
+  *n = k;
+}
+
+static void doa_ring_push(const doa_frame_t *f)
+{
+  taskENTER_CRITICAL();
+  doa_ring[doa_ring_head] = *f;
+  doa_ring_head = (doa_ring_head + 1) % DOA_RING_LEN;
+  if (doa_ring_count < DOA_RING_LEN) doa_ring_count++;
+  taskEXIT_CRITICAL();
+}
+
+/* DMA ISR context. */
+static void on_audio_block(const int32_t *left, const int32_t *right, uint32_t block_idx)
+{
+  BaseType_t woken = pdFALSE;
+  pending_left = left;
+  pending_right = right;
+  pending_block = block_idx;
+  vTaskNotifyGiveFromISR(audio_task, &woken);
+  portYIELD_FROM_ISR(woken);
+}
+
+void HAL_GPIO_EXTI_Callback(uint16_t pin)
+{
+  static uint32_t last_tick;
+  if (pin != BUTTON_EXTI13_Pin) return;
+  uint32_t now = HAL_GetTick();
+  if (now - last_tick < 250u) return;     /* debounce */
+  last_tick = now;
+  button_t_ms = pending_block * AUDIO_BLOCK_MS;
+  button_presses++;
+}
+
 void app_start(void)
 {
   static const osMutexAttr_t uart_mutex_attr = { .name = "uart" };
   static const osThreadAttr_t monitor_attr = {
     .name = "Monitor", .stack_size = 2048, .priority = osPriorityLow };
+  static const osThreadAttr_t audio_attr = {
+    .name = "Audio", .stack_size = 4096, .priority = osPriorityRealtime };
 
+  __HAL_FLASH_PREFETCH_BUFFER_ENABLE();   /* 5 wait states at 120 MHz */
   perf_init();
   uart_mutex = osMutexNew(&uart_mutex_attr);
+  stage_stat_reset(&audio_stats.doa);
   monitor_task = osThreadNew(MonitorTask, NULL, &monitor_attr);
+  audio_task = (TaskHandle_t)osThreadNew(AudioTask, NULL, &audio_attr);
 }
 
+/* ---- AudioTask --------------------------------------------------------- */
+static float left_f[AUDIO_BLOCK_SAMPLES];
+static float right_f[AUDIO_BLOCK_SAMPLES];
+
+static void doa_self_test(void)
+{
+  static const float delays[] = { 1.5f, -2.0f };
+  for (unsigned i = 0; i < sizeof delays / sizeof delays[0]; i++) {
+    doa_frame_t f;
+    doa_init();
+    for (int k = 0; k < 5; k++) {          /* establish a quiet noise floor */
+      doa_synth(left_f, AUDIO_BLOCK_SAMPLES, 0.0f, 1e-4f, 1u);
+      doa_synth(right_f, AUDIO_BLOCK_SAMPLES, 0.0f, 1e-4f, 1u);
+      doa_process(left_f, right_f, 0, &f);
+    }
+    doa_synth(left_f, AUDIO_BLOCK_SAMPLES, 0.0f, 0.1f, 1u);
+    doa_synth(right_f, AUDIO_BLOCK_SAMPLES, delays[i], 0.1f, 1u);
+    doa_process(left_f, right_f, 0, &f);
+    float est = f.tdoa_us * AUDIO_FS_HZ_ACTUAL / 1e6f;
+    float err = est - delays[i];
+    if (err < 0.0f) err = -err;
+    char a[16], b[16];
+    uart_printf("#SELFTEST doa d=%s est=%s %s\r\n", fmt1(a, sizeof a, delays[i]),
+                fmt1(b, sizeof b, est), err <= 0.3f ? "ok" : "FAIL");
+  }
+  doa_init();
+}
+
+static void to_float_dc_removed(const int32_t *raw, float *out, float *dc)
+{
+  float mean = 0.0f;
+  for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
+    out[i] = audio_raw_to_float(raw[i]);
+    mean += out[i];
+  }
+  mean /= AUDIO_BLOCK_SAMPLES;
+  *dc += 0.05f * (mean - *dc);
+  for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++) out[i] -= *dc;
+}
+
+static void AudioTask(void *arg)
+{
+  (void)arg;
+  float dc_l = 0.0f, dc_r = 0.0f;
+
+  osDelay(50);                       /* let MonitorTask print #BOOT first */
+  doa_self_test();
+
+  int rc = audio_capture_start(on_audio_block);
+  if (rc != 0) {
+    uart_printf("#ERROR audio_capture_start rc=%d\r\n", rc);
+    vTaskSuspend(NULL);
+  }
+
+  for (;;) {
+    uint32_t n = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (n > 1) {
+      for (uint32_t i = 1; i < n; i++) audio_capture_note_overrun();
+    }
+    const int32_t *l = pending_left, *r = pending_right;
+    uint32_t block = pending_block;
+
+    uint32_t c0 = perf_cycles();
+    to_float_dc_removed(l, left_f, &dc_l);
+    to_float_dc_removed(r, right_f, &dc_r);
+    doa_frame_t f;
+    doa_process(left_f, right_f, block * AUDIO_BLOCK_MS, &f);
+    uint32_t c1 = perf_cycles();
+
+    doa_ring_push(&f);
+    taskENTER_CRITICAL();
+    stage_stat_add(&audio_stats.doa, c1 - c0);
+    if (f.valid) {
+      audio_stats.valid_frames++;
+      audio_stats.last_valid = f;
+    }
+    taskEXIT_CRITICAL();
+  }
+}
+
+/* ---- MonitorTask ------------------------------------------------------- */
 static void MonitorTask(void *arg)
 {
   (void)arg;
   uart_printf("\r\n#BOOT firmware L4S5 sysclk=%lu\r\n",
               (unsigned long)HAL_RCC_GetSysClockFreq());
 
-  uint32_t t_s = 0;
+  uint32_t t_s = 0, marks_seen = 0, traced_until_ms = 0;
   for (;;) {
     osDelay(MONITOR_PERIOD_MS);
     t_s++;
-    uart_printf("#STAT t=%lus heap_min=%u mon_stack_hwm=%lu\r\n",
+
+    if (button_presses != marks_seen) {
+      marks_seen = button_presses;
+      uart_printf("#MARK n=%lu t=%lu\r\n", (unsigned long)marks_seen, (unsigned long)button_t_ms);
+    }
+#if DOA_TRACE_VALID
+    {
+      static doa_frame_t frames[DOA_RING_LEN];
+      int n;
+      doa_ring_copy_since(traced_until_ms, frames, DOA_RING_LEN, &n);
+      for (int i = 0; i < n; i++) {
+        traced_until_ms = frames[i].t_ms;
+        if (!frames[i].valid) continue;
+        char td[16], cf[16], en[16];
+        uart_printf("#DOA t=%lu tdoa=%s conf=%s e=%s\r\n", (unsigned long)frames[i].t_ms,
+                    fmt1(td, sizeof td, frames[i].tdoa_us), fmt1(cf, sizeof cf, frames[i].confidence),
+                    fmt1(en, sizeof en, frames[i].energy_db));
+      }
+    }
+#endif
+
+    stage_stat_t doa;
+    uint32_t valid;
+    doa_frame_t last;
+    taskENTER_CRITICAL();
+    doa = audio_stats.doa;
+    valid = audio_stats.valid_frames;
+    last = audio_stats.last_valid;
+    stage_stat_reset(&audio_stats.doa);
+    audio_stats.valid_frames = 0;
+    taskEXIT_CRITICAL();
+
+    char td[16], cf[16];
+    uart_printf("#STAT t=%lus drop=%lu doa_us=%lu/%lu valid=%lu tdoa=%s conf=%s "
+                "heap_min=%u mon_hwm=%lu audio_hwm=%lu\r\n",
                 (unsigned long)t_s,
+                (unsigned long)audio_capture_overruns(),
+                (unsigned long)perf_cycles_to_us(stage_stat_avg(&doa)),
+                (unsigned long)perf_cycles_to_us(doa.max),
+                (unsigned long)valid,
+                fmt1(td, sizeof td, last.tdoa_us),
+                fmt1(cf, sizeof cf, last.confidence),
                 (unsigned)xPortGetMinimumEverFreeHeapSize(),
-                (unsigned long)(uxTaskGetStackHighWaterMark(monitor_task) * sizeof(StackType_t)));
+                (unsigned long)(uxTaskGetStackHighWaterMark(monitor_task) * sizeof(StackType_t)),
+                (unsigned long)(uxTaskGetStackHighWaterMark(audio_task) * sizeof(StackType_t)));
   }
 }

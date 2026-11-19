@@ -6,7 +6,8 @@
 
 /* ---- Audio capture ---------------------------------------------------- */
 #define AUDIO_FS_HZ            48000u      /* nominal capture rate              */
-#define AUDIO_FS_HZ_ACTUAL     48000.0f    /* real DFSDM rate, set in Task 3    */
+#define AUDIO_FS_HZ_ACTUAL     48076.92f   /* 120 MHz / 39 / 64 (DFSDM sinc3)   */
+#define AUDIO_LEFT_CHANNEL     2           /* DFSDM channel wired as "left" (calibrated) */
 #define AUDIO_BLOCK_MS         20u
 #define AUDIO_BLOCK_SAMPLES    960u        /* per channel, 20 ms @ 48 kHz       */
 
@@ -57,5 +58,6 @@
 /* ---- BLE / monitor ---------------------------------------------------- */
 #define BLE_STATUS_PERIOD_MS   2000u
 #define MONITOR_PERIOD_MS      1000u
+#define DOA_TRACE_VALID        1           /* print every valid DOA frame (calibration) */
 
 #endif /* APP_CONFIG_H */

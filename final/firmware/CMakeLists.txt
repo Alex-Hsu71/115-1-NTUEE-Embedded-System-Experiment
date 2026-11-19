@@ -50,6 +50,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/perf.c
     App/Src/doa.c
     App/Src/doa_synth.c
+    App/Src/stats.c
+    App/Src/audio_capture.c
+    Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm.c
+    Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm_ex.c
 )
 
 # Add include paths
@@ -68,6 +72,9 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
 
 # Remove wrong libob.a library dependency when using cpp files
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
+
+# HAL modules driven by App code (not enabled in CubeMX, so regeneration keeps them)
+target_compile_definitions(stm32cubemx INTERFACE HAL_DFSDM_MODULE_ENABLED)
 
 # Add linked libraries
 target_link_libraries(${CMAKE_PROJECT_NAME}

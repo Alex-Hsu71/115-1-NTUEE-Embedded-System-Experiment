@@ -11,6 +11,28 @@
 #define BIN_LO ((unsigned)(DOA_BAND_LO_HZ * DOA_FFT_LEN / AUDIO_FS_HZ_ACTUAL + 1.0f))
 #define BIN_HI ((unsigned)(DOA_BAND_HI_HZ * DOA_FFT_LEN / AUDIO_FS_HZ_ACTUAL))
 
+/* Fast log2/exp2 (P. Mineiro, "fastapprox"); ~1e-4 relative error is plenty
+ * for PHAT weights and avoids ~145 newlib powf() calls per block. */
+static inline float fast_log2(float x)
+{
+  union { float f; uint32_t i; } vx = { x };
+  union { uint32_t i; float f; } mx = { (vx.i & 0x007FFFFFu) | 0x3f000000u };
+  float y = (float)vx.i * 1.1920928955078125e-7f;
+  return y - 124.22551499f - 1.498030302f * mx.f - 1.72587999f / (0.3520887068f + mx.f);
+}
+
+static inline float fast_exp2(float p)
+{
+  float offset = (p < 0.0f) ? 1.0f : 0.0f;
+  float clipp = (p < -126.0f) ? -126.0f : p;
+  int w = (int)clipp;
+  float z = clipp - (float)w + offset;
+  union { uint32_t i; float f; } v = {
+    (uint32_t)((float)(1u << 23) *
+               (clipp + 121.2740575f + 27.7280233f / (4.84252568f - z) - 1.49012907f * z)) };
+  return v.f;
+}
+
 static arm_rfft_fast_instance_f32 fft;
 static float buf_l[DOA_FFT_LEN];
 static float buf_r[DOA_FFT_LEN];
@@ -49,7 +71,9 @@ static void phat_cross_spectrum(void)
     float yr = spec_r[i], yi = spec_r[i + 1];
     float re = xr * yr + xi * yi;
     float im = xr * yi - xi * yr;
-    float mag = powf(sqrtf(re * re + im * im), DOA_PHAT_BETA) + eps;
+    float mag2 = re * re + im * im;
+    /* |c|^beta = 2^(beta/2 * log2(|c|^2)) */
+    float mag = (mag2 > 0.0f ? fast_exp2(0.5f * DOA_PHAT_BETA * fast_log2(mag2)) : 0.0f) + eps;
     spec_l[i] = re / mag;
     spec_l[i + 1] = im / mag;
   }

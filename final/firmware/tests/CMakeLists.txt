@@ -27,6 +27,7 @@ target_compile_options(cmsisdsp_host PRIVATE -w)
 add_library(app_host STATIC
   ${FW}/App/Src/doa.c
   ${FW}/App/Src/doa_synth.c
+  ${FW}/App/Src/stats.c
   fakes/perf_fake.c
 )
 target_include_directories(app_host PUBLIC ${FW}/App/Inc ${CMAKE_CURRENT_SOURCE_DIR})
@@ -40,3 +41,4 @@ function(add_host_test name)
 endfunction()
 
 add_host_test(test_doa)
+add_host_test(test_stats)
