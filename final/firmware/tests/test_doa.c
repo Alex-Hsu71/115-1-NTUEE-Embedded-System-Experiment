@@ -3,6 +3,9 @@
 
 #include "app_config.h"
 #include "doa.h"
+
+/* Synthetic delays are raw inter-channel lags; undo the board calibration offset. */
+#define RAW_US(fr) ((fr).tdoa_us + DOA_TDOA_OFFSET_US)
 #include "doa_synth.h"
 #include "test_util.h"
 
@@ -41,7 +44,7 @@ static void test_doa_integer_delay(void)
   TEST_BEGIN("integer_delay");
   prime_noise_floor();
   doa_frame_t f = run_delay(2.0f, 0.1f);
-  CHECK_NEAR(f.tdoa_us, 2.0f * US_PER_SAMPLE, 3.0f);
+  CHECK_NEAR(RAW_US(f), 2.0f * US_PER_SAMPLE, 3.0f);
   CHECK(f.valid);
 }
 
@@ -49,16 +52,16 @@ static void test_doa_fractional_delay(void)
 {
   TEST_BEGIN("fractional_delay");
   doa_init();
-  CHECK_NEAR(run_delay(1.5f, 0.1f).tdoa_us, 31.25f, 5.0f);
+  CHECK_NEAR(RAW_US(run_delay(1.5f, 0.1f)), 31.25f, 5.0f);
   doa_init();
-  CHECK_NEAR(run_delay(-2.0f, 0.1f).tdoa_us, -41.67f, 5.0f);
+  CHECK_NEAR(RAW_US(run_delay(-2.0f, 0.1f)), -41.67f, 5.0f);
 }
 
 static void test_doa_zero_delay(void)
 {
   TEST_BEGIN("zero_delay");
   doa_init();
-  CHECK(fabsf(run_delay(0.0f, 0.1f).tdoa_us) < 3.0f);
+  CHECK(fabsf(RAW_US(run_delay(0.0f, 0.1f))) < 3.0f);
 }
 
 static void test_doa_silence_no_nan(void)
@@ -112,7 +115,7 @@ static void test_doa_energy_gate_ignores_rumble(void)
   add_hum(R, 0.2f);
   doa_process(L, R, 0, &f);
   CHECK(f.valid == 1);
-  CHECK_NEAR(f.tdoa_us, 41.67f, 5.0f);
+  CHECK_NEAR(RAW_US(f), 41.67f, 5.0f);
 }
 
 static void test_doa_incoherent_low_conf(void)
@@ -137,8 +140,8 @@ static void test_doa_clipped_signal_sign(void)
   clip(R, 0.3f);
   doa_frame_t f;
   doa_process(L, R, 0, &f);
-  CHECK(f.tdoa_us > 0.0f);
-  CHECK_NEAR(f.tdoa_us, 41.67f, 10.0f);
+  CHECK(RAW_US(f) > 0.0f);
+  CHECK_NEAR(RAW_US(f), 41.67f, 10.0f);
 }
 
 int main(void)

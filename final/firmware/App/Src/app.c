@@ -274,7 +274,7 @@ static void doa_self_test(void)
     doa_synth(left_f, AUDIO_BLOCK_SAMPLES, 0.0f, 0.1f, 1u);
     doa_synth(right_f, AUDIO_BLOCK_SAMPLES, delays[i], 0.1f, 1u);
     doa_process(left_f, right_f, 0, &f);
-    float est = f.tdoa_us * AUDIO_FS_HZ_ACTUAL / 1e6f;
+    float est = (f.tdoa_us + DOA_TDOA_OFFSET_US) * AUDIO_FS_HZ_ACTUAL / 1e6f;  /* raw lag */
     float err = est - delays[i];
     if (err < 0.0f) err = -err;
     char a[16], b[16];
