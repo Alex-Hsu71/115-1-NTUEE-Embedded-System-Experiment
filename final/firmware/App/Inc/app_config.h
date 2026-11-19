@@ -1,0 +1,58 @@
+/* Central configuration for the DOA + KWD pipeline.
+ * Values follow spec 2026-11-19-doa-pipeline-resource-design.md section 5.2.
+ * This header must stay free of HAL includes (host unit tests include it). */
+#ifndef APP_CONFIG_H
+#define APP_CONFIG_H
+
+/* ---- Audio capture ---------------------------------------------------- */
+#define AUDIO_FS_HZ            48000u      /* nominal capture rate              */
+#define AUDIO_FS_HZ_ACTUAL     48000.0f    /* real DFSDM rate, set in Task 3    */
+#define AUDIO_BLOCK_MS         20u
+#define AUDIO_BLOCK_SAMPLES    960u        /* per channel, 20 ms @ 48 kHz       */
+
+/* ---- DOA (GCC-PHAT) -------------------------------------------------- */
+#define DOA_FFT_LEN            1024u
+#define DOA_MAX_LAG            4
+#define DOA_GATE_DB            6.0f        /* energy above noise floor (initial value) */
+#define DOA_MIN_CONF           8.0f        /* GCC peak / rms (initial value)    */
+#define DOA_TDOA_OFFSET_US     0.0f        /* calibration offset, Task 3        */
+#define DOA_RING_LEN           75u         /* 1.5 s of 20 ms frames             */
+#define MIC_SPACING_M          0.021f
+#define SOUND_SPEED_MPS        343.0f
+
+/* ---- 16 kHz KWS front end (matches ARM ML-KWS-for-MCU DS-CNN) -------- */
+#define DECIM_FACTOR           3u
+#define DECIM_TAPS             48u
+#define KWS_FS_HZ              16000u
+#define KWS_HOP                320u        /* 20 ms                             */
+#define KWS_WIN                640u        /* 40 ms                             */
+#define KWS_HOP_QUEUE_LEN      4u
+#define MFCC_FFT_LEN           1024u
+#define MFCC_NUM_COEFFS        10
+#define MFCC_NUM_FRAMES        49
+#define MFCC_DEC_BITS          1
+
+/* ---- KWD (stub until the real model lands) ---------------------------- */
+#define KWD_PERIOD_MS_DEFAULT  40u
+#define KWD_ARENA_MAX          (384u * 1024u)   /* whole SRAM3              */
+#define KWD_ARENA_DEFAULT      (20u * 1024u)
+#define KWD_FAKE_WEIGHTS_BYTES 40960u
+#define KWD_CPU_US_DEFAULT     10000u
+#define KWD_N_CLASSES          12
+#define KWD_TARGET_CLASS       2
+#define KWD_STUB_HIT_RUNS      3
+
+/* ---- Event fusion ----------------------------------------------------- */
+#define AVG_WINDOW_LEN         3
+#define HIT_THRESHOLD_Q7       90
+#define DOA_SIDE_THRESH_US     10.0f
+#define FUSION_MIN_FRAMES      5
+#define FUSION_AGREE_RATIO     0.67f
+#define FUSION_WINDOW_MS       1000u
+#define COOLDOWN_MS            1500u
+
+/* ---- BLE / monitor ---------------------------------------------------- */
+#define BLE_STATUS_PERIOD_MS   2000u
+#define MONITOR_PERIOD_MS      1000u
+
+#endif /* APP_CONFIG_H */
