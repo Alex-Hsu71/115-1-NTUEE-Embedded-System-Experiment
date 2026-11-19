@@ -22,6 +22,26 @@
 
 推論：112 ms / 次（conv1 13.7、depthwise 25.6、pointwise 70.7、pool+fc 1.7 ms，牆鐘時間含被 Audio 搶占），週期 200 ms，CPU 74%，`drop`/`dropped_hops`/`skip` 皆 0。
 
+## TFLite Micro + MicroNet Small（2026-11-19，`-DKWD_MODEL=tflm`，非預設）
+
+模型：ARM ML-Zoo MicroNet Small int8（114.5 KB，Speech Commands 95.3%）。執行環境：TFLM（Arduino 版原始碼樹 2023-12）+ 新版 CMSIS-NN s8 kernel。
+
+| 項目 | DS-CNN（預設） | MicroNet-S（TFLM） |
+|---|---:|---:|
+| 乘加次數 / 次 | 2.66 M | 8.33 M |
+| 推論時間 | 112 ms | 359 ms（模型複製到 RAM；在 Flash 時 373 ms） |
+| 週期 / 平滑 | 200 ms / 3 次平均 | 600 ms / 不平均 |
+| CPU | 74% | 約 76% |
+| Flash | 168.8 KB | 316 KB（TFLM 約 135 KB + 模型 112 KB） |
+| Arena | 48 KB（實用約 41 KB） | 192 KB（模型複本 112 KB + 張量 63 KB） |
+| FreeRTOS heap 最低剩 | 33.7 KB | 24.2 KB（hop 佇列 20 格） |
+
+逐層（`report` 的 `#KWDOP`）：第一層 4×10 卷積 1.65 M 乘加 89 ms（約 6.5 cycle/乘加）、1×1 卷積約 3.5 cycle/乘加、depthwise 3×3 約 25 cycle/乘加（每個輸出只有 9 次乘加，逐通道重新量化的開銷為主）。新版 s8 kernel 在 Cortex-M4（無 MVE）上沒有比舊版 q7 快；模型複製到 RAM 只快 4%，瓶頸不在 Flash。
+
+驗證（主機測試 `test_kwd_tflm`）：ML-Zoo 參考輸入 → 輸出與 ML-Zoo 參考輸出逐位元相同；本流程 MFCC 與 ARM ML evaluation kit 的 MFCC 參考值誤差 < 1e-4；ML-KWS 範例錄音 → `right`（60%），與 DS-CNN 一致。注意 MicroNet 的輸出類別是字母順序（eval kit `micronet_kws_labels.txt`），ML-Zoo README 指向 ML-KWS labels 是錯的；`kwd_tflm.cc` 已重排成 ML-KWS 順序。
+
+結論：預設維持 DS-CNN。TFLM 整合保留，供日後組員自訓的 `.tflite`（Keras → int8）直接替換；模型需控制在約 3 M 乘加以內才能維持 200 ms 週期。
+
 ## 各階段耗時（板上 `#STAT`，平均/最大）
 
 | 階段 | 每次 | 週期 | 佔用 |

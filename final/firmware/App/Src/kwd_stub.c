@@ -97,3 +97,10 @@ int kwd_run(const int8_t *features, int n_frames, int n_coeffs, int8_t *scores, 
   for (int c = 0; c < n_classes; c++) scores[c] = (c == top) ? 120 : -100;
   return 0;
 }
+
+int kwd_input_quant(float *scale, int32_t *zero_point)
+{
+  *scale = 1.0f / (float)(1 << MFCC_DEC_BITS);   /* ML-KWS: q7 with MFCC_DEC_BITS fraction bits */
+  *zero_point = 0;
+  return 0;
+}

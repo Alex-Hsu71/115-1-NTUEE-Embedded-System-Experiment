@@ -18,6 +18,10 @@ int kwd_init(uint8_t *arena, size_t arena_bytes);
  * scores: n_classes q7 softmax outputs. Returns 0 on success. */
 int kwd_run(const int8_t *features, int n_frames, int n_coeffs, int8_t *scores, int n_classes);
 
+/* Quantisation the model expects on its int8 MFCC input (see
+ * features_set_quant). Valid after a successful kwd_init(); returns 0. */
+int kwd_input_quant(float *scale, int32_t *zero_point);
+
 #ifdef __cplusplus
 }
 #endif

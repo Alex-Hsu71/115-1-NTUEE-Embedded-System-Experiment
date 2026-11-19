@@ -70,9 +70,10 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm_ex.c
 )
 
-# Keyword detector: the DS-CNN model (default) or the resource-budget stub.
-set(KWD_MODEL "dscnn" CACHE STRING "Keyword detector: dscnn or stub")
-set_property(CACHE KWD_MODEL PROPERTY STRINGS dscnn stub)
+# Keyword detector: the DS-CNN model (default), MicroNet on TFLite Micro, or
+# the resource-budget stub.
+set(KWD_MODEL "dscnn" CACHE STRING "Keyword detector: dscnn, tflm or stub")
+set_property(CACHE KWD_MODEL PROPERTY STRINGS dscnn tflm stub)
 if(KWD_MODEL STREQUAL "stub")
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/Src/kwd_stub.c)
 elseif(KWD_MODEL STREQUAL "dscnn")
@@ -93,7 +94,7 @@ elseif(KWD_MODEL STREQUAL "dscnn")
         App/Src/kwd_dscnn.c
         App/Model/ds_cnn/arm_avepool_q7_HWC_nonsquare.c
         ${CMSIS_NN_SRC})
-    target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App/Model/ds_cnn)
+    target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App/Model/ds_cnn Drivers/CMSIS/NN/Include)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE KWD_MODEL_DSCNN=1)
     # The __SIMD32 pointer casts in these kernels break strict aliasing.
     # -O3 for the inference hot path (the rest of the image stays -Os).
@@ -101,8 +102,27 @@ elseif(KWD_MODEL STREQUAL "dscnn")
         PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;$<$<CONFIG:Release>:-O3>")
     set_source_files_properties(App/Src/kwd_dscnn.c
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
+elseif(KWD_MODEL STREQUAL "tflm")
+    # TensorFlow Lite Micro + new CMSIS-NN (s8) as its own library: its
+    # CMSIS-NN headers share names with the legacy ones and must not mix.
+    enable_language(CXX)
+    set(TFLM ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tflm)
+    file(GLOB_RECURSE TFLM_CPP ${TFLM}/tensorflow/*.cpp)
+    file(GLOB_RECURSE TFLM_NN_C ${TFLM}/third_party/cmsis_nn/Source/*.c)
+    add_library(tflm STATIC ${TFLM_CPP} ${TFLM_NN_C})
+    target_include_directories(tflm PUBLIC ${TFLM} ${TFLM}/third_party/flatbuffers/include
+        ${TFLM}/third_party/gemmlowp ${TFLM}/third_party/ruy ${TFLM}/third_party/cmsis_nn
+        ${TFLM}/third_party/cmsis_nn/Include)
+    target_compile_definitions(tflm PUBLIC TF_LITE_STATIC_MEMORY
+        ARDUINO CMSIS_NN)
+    target_compile_options(tflm PRIVATE -w $<$<CONFIG:Release>:-O3>
+        $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++17 -include cstdint>)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/Src/kwd_tflm.cc App/Model/micronet_s/kws_model_data.c)
+    set_source_files_properties(App/Src/kwd_tflm.cc PROPERTIES COMPILE_OPTIONS "-std=gnu++17;-include;cstdint")
+    target_link_libraries(${CMAKE_PROJECT_NAME} tflm)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE KWD_MODEL_TFLM=1)
 else()
-    message(FATAL_ERROR "KWD_MODEL must be dscnn or stub")
+    message(FATAL_ERROR "KWD_MODEL must be dscnn, tflm or stub")
 endif()
 message(STATUS "KWD_MODEL = ${KWD_MODEL}")
 
@@ -114,7 +134,6 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App/BLE/ble_core
     App/BLE/shim
     Drivers/CMSIS/DSP/Include
-    Drivers/CMSIS/NN/Include
 )
 
 # Add project symbols (macros)

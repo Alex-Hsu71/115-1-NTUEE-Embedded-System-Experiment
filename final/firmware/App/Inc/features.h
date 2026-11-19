@@ -7,6 +7,10 @@
 
 void features_init(void);
 
+/* Input quantisation of the keyword model: row = round(mfcc / scale + zero_point).
+ * Default (after features_init): scale 1/2^MFCC_DEC_BITS, zero_point 0 (ML-KWS). */
+void features_set_quant(float scale, int32_t zero_point);
+
 /* hop16: KWS_HOP (320) floats at 16 kHz, full scale +-1.0.
  * Converts to int16 (x32767, saturated), forms a 640-sample window with the
  * previous hop, computes one MFCC row, shifts the matrix up by one row and

@@ -202,3 +202,10 @@ void kwd_stub_set_cpu_us(uint32_t cpu_us)
 {
   (void)cpu_us;
 }
+
+int kwd_input_quant(float *scale, int32_t *zero_point)
+{
+  *scale = 1.0f / (float)(1 << MFCC_DEC_BITS);   /* ML-KWS: q7 with MFCC_DEC_BITS fraction bits */
+  *zero_point = 0;
+  return 0;
+}

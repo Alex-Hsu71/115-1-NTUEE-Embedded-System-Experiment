@@ -24,6 +24,9 @@
 #if KWD_MODEL_DSCNN
 #include "kwd_dscnn.h"
 #endif
+#if KWD_MODEL_TFLM
+#include "kwd_tflm.h"
+#endif
 #include "perf.h"
 #include "stats.h"
 #include "uart_cmd.h"
@@ -110,6 +113,17 @@ static volatile uint32_t button_t_ms;
 
 static void MonitorTask(void *arg);
 static void AudioTask(void *arg);
+/* (Re)initialises the detector in the arena and adopts its input quantisation. */
+static int kwd_init_rc;
+static void kwd_start(void)
+{
+  float scale;
+  int32_t zero_point;
+  kwd_init_rc = kwd_init(kwd_arena, cfg_arena);
+  if (kwd_init_rc == 0 && kwd_input_quant(&scale, &zero_point) == 0)
+    features_set_quant(scale, zero_point);
+}
+
 static void KwdTask(void *arg);
 static void BleTask(void *arg);
 
@@ -382,7 +396,7 @@ static void KwdTask(void *arg)
 
   features_init();
   fusion_init();
-  kwd_init(kwd_arena, cfg_arena);
+  kwd_start();
 
   for (;;) {
     if (osMessageQueueGet(hop_queue, &hop_in, NULL, osWaitForever) != osOK) continue;
@@ -390,7 +404,7 @@ static void KwdTask(void *arg)
     if (pending_arena) {                   /* UART "arena" command */
       cfg_arena = pending_arena;
       pending_arena = 0;
-      kwd_init(kwd_arena, cfg_arena);
+      kwd_start();
     }
 
     uint32_t c0 = perf_cycles();
@@ -472,6 +486,17 @@ static void print_budget(uint32_t cpu_pct, uint32_t drop, uint32_t skip)
               (unsigned long)perf_cycles_to_us(p[0]), (unsigned long)perf_cycles_to_us(p[1]),
               (unsigned long)perf_cycles_to_us(p[2]), (unsigned long)perf_cycles_to_us(p[3]),
               (unsigned long)kwd_arena_required());
+#endif
+#if KWD_MODEL_TFLM
+  uart_printf("#KWDPROF model=micronet_s init_rc=%d arena_used=%lu model_in_ram=%d\r\n", kwd_init_rc,
+              (unsigned long)kwd_tflm_arena_used(), kwd_tflm_model_in_ram());
+  {
+    const char *tags[48];
+    uint32_t cyc[48];
+    int n = kwd_tflm_profile(tags, cyc, 48);
+    for (int i = 0; i < n; i++)
+      uart_printf("#KWDOP %d %s us=%lu\r\n", i, tags[i], (unsigned long)perf_cycles_to_us(cyc[i]));
+  }
 #endif
 }
 

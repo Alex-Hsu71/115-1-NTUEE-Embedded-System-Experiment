@@ -82,3 +82,23 @@ target_include_directories(test_kwd_dscnn PRIVATE ref ref/mlkws)
 target_compile_definitions(test_kwd_dscnn PRIVATE __PROGRAM_START=__host_program_start_unused)
 target_link_libraries(test_kwd_dscnn PRIVATE cmsisnn_host app_host)
 add_test(NAME test_kwd_dscnn COMMAND test_kwd_dscnn)
+
+# TensorFlow Lite Micro (vendored Arduino tree, CMSIS-NN s8 kernels in their
+# portable C form) for the MicroNet keyword model.
+set(TFLM ${FW}/third_party/tflm)
+file(GLOB_RECURSE TFLM_CPP ${TFLM}/tensorflow/*.cpp)
+file(GLOB_RECURSE TFLM_NN_C ${TFLM}/third_party/cmsis_nn/Source/*.c)
+add_library(tflm_host STATIC ${TFLM_CPP} ${TFLM_NN_C})
+target_include_directories(tflm_host PUBLIC ${TFLM} ${TFLM}/third_party/flatbuffers/include
+  ${TFLM}/third_party/gemmlowp ${TFLM}/third_party/ruy ${TFLM}/third_party/cmsis_nn
+  ${TFLM}/third_party/cmsis_nn/Include)
+target_compile_definitions(tflm_host PUBLIC TF_LITE_STATIC_MEMORY
+  ARDUINO CMSIS_NN)
+target_compile_options(tflm_host PRIVATE -w $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++17 -fno-rtti -fno-exceptions -include cstdint>)
+
+add_executable(test_kwd_tflm test_kwd_tflm.cpp ${FW}/App/Src/kwd_tflm.cc
+  ${FW}/App/Model/micronet_s/kws_model_data.c)
+target_include_directories(test_kwd_tflm PRIVATE ref/mlkws ref/micronet)
+target_compile_options(test_kwd_tflm PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++17 -fno-rtti -fno-exceptions -include cstdint>)
+target_link_libraries(test_kwd_tflm PRIVATE tflm_host app_host)
+add_test(NAME test_kwd_tflm COMMAND test_kwd_tflm)

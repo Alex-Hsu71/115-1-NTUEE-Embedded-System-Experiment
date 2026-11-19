@@ -87,7 +87,21 @@ void mfcc_init(void)
   initialised = 1;
 }
 
+int8_t mfcc_quantize(float x, float scale, int32_t zero_point)
+{
+  float q = roundf(x / scale + (float)zero_point);
+  return (q >= 127.0f) ? 127 : (q <= -128.0f) ? -128 : (int8_t)q;
+}
+
 void mfcc_compute(const int16_t *audio, int8_t out[MFCC_NUM_COEFFS])
+{
+  float f[MFCC_NUM_COEFFS];
+  mfcc_compute_f32(audio, f);
+  for (int i = 0; i < MFCC_NUM_COEFFS; i++)
+    out[i] = mfcc_quantize(f[i], 1.0f / (float)(1 << MFCC_DEC_BITS), 0);
+}
+
+void mfcc_compute_f32(const int16_t *audio, float out[MFCC_NUM_COEFFS])
 {
   int32_t i, j, bin;
 
@@ -122,8 +136,6 @@ void mfcc_compute(const int16_t *audio, int8_t out[MFCC_NUM_COEFFS])
   for (i = 0; i < MFCC_NUM_COEFFS; i++) {
     float sum = 0.0f;
     for (j = 0; j < MFCC_NUM_MEL; j++) sum += dct_matrix[i * MFCC_NUM_MEL + j] * mel_energies[j];
-    sum *= (float)(1 << MFCC_DEC_BITS);
-    sum = roundf(sum);
-    out[i] = (sum >= 127.0f) ? 127 : (sum <= -128.0f) ? -128 : (int8_t)sum;
+    out[i] = sum;
   }
 }

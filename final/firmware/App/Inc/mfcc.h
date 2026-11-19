@@ -18,6 +18,14 @@ void mfcc_init(void);
  * (Q(7-MFCC_DEC_BITS).MFCC_DEC_BITS, saturated to int8). */
 void mfcc_compute(const int16_t *frame, int8_t out[MFCC_NUM_COEFFS]);
 
+/* Same front end, unquantised (natural-log mel, DCT): what the ARM ML
+ * evaluation kit's MFCC::MfccCompute produces for MicroNet models. */
+void mfcc_compute_f32(const int16_t *frame, float out[MFCC_NUM_COEFFS]);
+
+/* round(x / scale + zero_point), saturated to int8. With scale =
+ * 1/2^MFCC_DEC_BITS and zero_point 0 this is exactly mfcc_compute()'s step. */
+int8_t mfcc_quantize(float x, float scale, int32_t zero_point);
+
 #ifdef __cplusplus
 }
 #endif

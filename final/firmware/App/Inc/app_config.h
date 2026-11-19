@@ -30,7 +30,9 @@
 #define KWS_FS_HZ              16000u
 #define KWS_HOP                320u        /* 20 ms                             */
 #define KWS_WIN                640u        /* 40 ms                             */
-#if KWD_MODEL_DSCNN
+#if KWD_MODEL_TFLM
+#define KWS_HOP_QUEUE_LEN      20u         /* MicroNet-S ~360 ms per inference = 18 hops */
+#elif KWD_MODEL_DSCNN
 #define KWS_HOP_QUEUE_LEN      12u         /* holds the hops that arrive during one ~112 ms inference */
 #else
 #define KWS_HOP_QUEUE_LEN      4u
@@ -44,7 +46,9 @@
 #define MFCC_MEL_HIGH_HZ       4000        /* ML-KWS mfcc.h MEL_HIGH_FREQ        */
 
 /* ---- KWD (stub until the real model lands) ---------------------------- */
-#if KWD_MODEL_DSCNN
+#if KWD_MODEL_TFLM
+#define KWD_PERIOD_MS_DEFAULT  600u        /* MicroNet-S ~360 ms per inference on this board */
+#elif KWD_MODEL_DSCNN
 #define KWD_PERIOD_MS_DEFAULT  200u        /* DS-CNN ~112 ms per inference on this board */
 #else
 #define KWD_PERIOD_MS_DEFAULT  40u
@@ -52,9 +56,12 @@
 #define KWD_ARENA_MAX          (384u * 1024u)   /* whole SRAM3              */
 #if KWD_MODEL_DSCNN
 #define KWD_ARENA_DEFAULT      (48u * 1024u)    /* DS-CNN scratch 18 304 B + weight copy in RAM */
+#elif KWD_MODEL_TFLM
+#define KWD_ARENA_DEFAULT      (192u * 1024u)   /* MicroNet-S: model copy 112 KB + tensors ~63 KB */
 #else
 #define KWD_ARENA_DEFAULT      (20u * 1024u)
 #endif
+#define KWD_TFLM_MIN_TENSOR_ARENA (72u * 1024u)  /* TFLM: keep the model in flash below this */
 #define KWD_FAKE_WEIGHTS_BYTES 40960u
 #define KWD_CPU_US_DEFAULT     10000u
 #define KWD_N_CLASSES          12
@@ -62,7 +69,11 @@
 #define KWD_STUB_HIT_RUNS      3
 
 /* ---- Event fusion ----------------------------------------------------- */
+#if KWD_MODEL_TFLM
+#define AVG_WINDOW_LEN         1           /* 600 ms period: a word is seen in ~1 inference */
+#else
 #define AVG_WINDOW_LEN         3
+#endif
 #define HIT_THRESHOLD_Q7       90
 #define DOA_SIDE_THRESH_US     10.0f
 #define FUSION_MIN_FRAMES      5

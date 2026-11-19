@@ -8,12 +8,24 @@
 
 static int16_t window[KWS_WIN];   /* [previous hop | current hop] */
 static int8_t  matrix[MFCC_NUM_FRAMES * MFCC_NUM_COEFFS];
+static float   q_scale = 1.0f / (float)(1 << MFCC_DEC_BITS);
+static int32_t q_zero_point;
 
 void features_init(void)
 {
   mfcc_init();
   memset(window, 0, sizeof window);
   memset(matrix, 0, sizeof matrix);
+  q_scale = 1.0f / (float)(1 << MFCC_DEC_BITS);
+  q_zero_point = 0;
+}
+
+void features_set_quant(float scale, int32_t zero_point)
+{
+  if (scale > 0.0f) {
+    q_scale = scale;
+    q_zero_point = zero_point;
+  }
 }
 
 static int16_t to_q15(float x)
@@ -31,7 +43,10 @@ void features_push_hop(const float *hop16)
 
   memmove(matrix, matrix + MFCC_NUM_COEFFS,
           (MFCC_NUM_FRAMES - 1) * MFCC_NUM_COEFFS * sizeof(int8_t));
-  mfcc_compute(window, &matrix[(MFCC_NUM_FRAMES - 1) * MFCC_NUM_COEFFS]);
+  float row[MFCC_NUM_COEFFS];
+  int8_t *dst = &matrix[(MFCC_NUM_FRAMES - 1) * MFCC_NUM_COEFFS];
+  mfcc_compute_f32(window, row);
+  for (int i = 0; i < MFCC_NUM_COEFFS; i++) dst[i] = mfcc_quantize(row[i], q_scale, q_zero_point);
 }
 
 const int8_t *features_matrix(void)
