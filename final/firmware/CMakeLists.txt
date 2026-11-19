@@ -48,6 +48,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user sources here
     App/Src/app.c
     App/Src/perf.c
+    App/Src/doa.c
+    App/Src/doa_synth.c
 )
 
 # Add include paths

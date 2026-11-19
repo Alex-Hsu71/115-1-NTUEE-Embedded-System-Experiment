@@ -13,6 +13,9 @@
 /* ---- DOA (GCC-PHAT) -------------------------------------------------- */
 #define DOA_FFT_LEN            1024u
 #define DOA_MAX_LAG            4
+#define DOA_BAND_LO_HZ         200.0f      /* GCC uses only speech-band bins     */
+#define DOA_BAND_HI_HZ         7000.0f
+#define DOA_PHAT_BETA          0.7f        /* partial PHAT weighting             */
 #define DOA_GATE_DB            6.0f        /* energy above noise floor (initial value) */
 #define DOA_MIN_CONF           8.0f        /* GCC peak / rms (initial value)    */
 #define DOA_TDOA_OFFSET_US     0.0f        /* calibration offset, Task 3        */
