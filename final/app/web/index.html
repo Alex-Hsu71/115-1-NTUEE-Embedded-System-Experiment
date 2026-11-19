@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NameAlert</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --fg: #1b1b1b; --muted: #6b6b6b; --card: #ffffff; --line: #e2e2de;
+    --ok: #1f8a4c; --warn: #b26a00; --bad: #c0392b; --accent: #2457c5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141414; --fg: #f0f0f0; --muted: #9a9a9a; --card: #1f1f1f; --line: #333;
+            --ok: #4cc27f; --warn: #e0a040; --bad: #ff6b5b; --accent: #7aa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font-family: system-ui, "Noto Sans TC", sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+  #status { display: flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 600; }
+  #dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
+  #status[data-kind="ok"] #dot { background: var(--ok); }
+  #status[data-kind="warn"] #dot { background: var(--warn); }
+  #status[data-kind="bad"] #dot { background: var(--bad); }
+  #card { background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+          padding: 24px 16px; text-align: center; min-height: 260px;
+          display: flex; flex-direction: column; justify-content: center; gap: 8px; }
+  #arrow { font-size: 120px; line-height: 1; font-weight: 700; color: var(--accent); }
+  #card[data-dir="U"] #arrow { color: var(--warn); }
+  #text { font-size: 26px; font-weight: 700; }
+  #meta { color: var(--muted); font-size: 15px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { flex: 1; min-width: 90px; font-size: 17px; padding: 14px 8px; border-radius: 12px;
+           border: 1px solid var(--line); background: var(--card); color: var(--fg); }
+  button.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  button:disabled { opacity: .5; }
+  #notice { color: var(--bad); font-size: 15px; }
+  #notice:empty { display: none; }
+  h2 { font-size: 15px; color: var(--muted); margin: 0; font-weight: 600; }
+  #log { list-style: none; margin: 0; padding: 0; font-size: 14px;
+         font-family: ui-monospace, Consolas, monospace; }
+  #log li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <div id="status" data-kind="idle"><span id="dot"></span><span id="statusText">未連線</span></div>
+  <div id="notice"></div>
+  <section id="card" data-dir="">
+    <div id="arrow">·</div>
+    <div id="text">等待叫名</div>
+    <div id="meta">&nbsp;</div>
+  </section>
+  <div class="row"><button id="connect" class="primary">連線</button></div>
+  <div class="row">
+    <button data-sim="0">模擬 左</button>
+    <button data-sim="1">模擬 右</button>
+    <button data-sim="2">模擬 不確定</button>
+  </div>
+  <h2>事件紀錄（最近 20 筆）</h2>
+  <ul id="log"></ul>
+</main>
+<script type="module">
+import {
+  DEVICE_NAME, SERVICE_UUID, EVENT_UUID, STATUS_UUID,
+  parseEvent, parseStatus, eventText, createEventFilter, linkState,
+} from './payload.js';
+
+const LOG_MAX = 20;
+const ARROWS = { L: '←', R: '→', U: '?' };
+const $ = (id) => document.getElementById(id);
+
+const filter = createEventFilter();
+let device = null;
+let gattConnected = false;
+let everConnected = false;
+let connecting = false;
+let lastStatusMs = null;
+let lastState = null;
+let simSeq = 200;
+
+const time = () => new Date().toLocaleTimeString('zh-TW', { hour12: false });
+
+function log(line) {
+  const li = document.createElement('li');
+  li.textContent = `${time()}  ${line}`;
+  $('log').prepend(li);
+  while ($('log').children.length > LOG_MAX) $('log').lastElementChild.remove();
+}
+
+function onEventValue(dv, source) {
+  let ev;
+  try { ev = parseEvent(dv); } catch (e) { log(`封包錯誤：${e.message}`); return; }
+  if (!filter.isNew(ev.seq)) return;
+  if (navigator.vibrate) navigator.vibrate(300);
+  $('card').dataset.dir = ev.direction;
+  $('arrow').textContent = ARROWS[ev.direction];
+  $('text').textContent = eventText(ev);
+  $('meta').textContent = `信心 ${ev.confidence}% · #${ev.seq} · ${time()}`;
+  log(`${source} #${ev.seq} ${ev.direction} ${ev.confidence}% kw=${ev.keywordId}`);
+}
+
+function onStatusValue(dv) {
+  try {
+    const st = parseStatus(dv);
+    lastStatusMs = Date.now();
+    lastState = st.state;
+  } catch (e) { log(`封包錯誤：${e.message}`); }
+}
+
+const STATUS_VIEW = {
+  disconnected: () => everConnected ? ['斷線', 'bad'] : ['未連線', 'idle'],
+  stale: () => ['斷線（無心跳）', 'bad'],
+  listening: () => ['已連線 · 等待叫名', 'ok'],
+  idle: () => ['已連線 · 等待叫名', 'ok'],
+  cooldown: () => ['冷卻中', 'warn'],
+};
+
+function renderStatus() {
+  const s = linkState({ gattConnected, lastStatusMs, nowMs: Date.now(), lastState });
+  const [text, kind] = STATUS_VIEW[s]();
+  $('statusText').textContent = connecting ? '連線中…' : text;
+  $('status').dataset.kind = connecting ? 'warn' : kind;
+  $('connect').disabled = connecting || gattConnected || !navigator.bluetooth;
+  $('connect').textContent = gattConnected ? '已連線' : (device ? '重新連線' : '連線');
+}
+
+function onDisconnected() {
+  gattConnected = false;
+  log('BLE 斷線');
+  renderStatus();
+}
+
+async function connect() {
+  connecting = true;
+  renderStatus();
+  try {
+    if (!device) {
+      device = await navigator.bluetooth.requestDevice({
+        filters: [{ name: DEVICE_NAME }], optionalServices: [SERVICE_UUID],
+      });
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+    }
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    const evChar = await service.getCharacteristic(EVENT_UUID);
+    const stChar = await service.getCharacteristic(STATUS_UUID);
+    filter.reset();            // board may have rebooted: seq restarts
+    lastStatusMs = null;
+    lastState = null;
+    evChar.addEventListener('characteristicvaluechanged', (e) => onEventValue(e.target.value, 'BLE'));
+    stChar.addEventListener('characteristicvaluechanged', (e) => onStatusValue(e.target.value));
+    await evChar.startNotifications();   // never read Event: its stored value is a past event
+    await stChar.startNotifications();
+    onStatusValue(await stChar.readValue());
+    gattConnected = true;
+    everConnected = true;
+    log(`已連線 ${device.name ?? DEVICE_NAME}`);
+  } catch (e) {
+    log(e.name === 'NotFoundError' ? '已取消選擇裝置' : `連線失敗：${e.message}`);
+    if (device?.gatt.connected) device.gatt.disconnect();
+  } finally {
+    connecting = false;
+    renderStatus();
+  }
+}
+
+if (!navigator.bluetooth) {
+  $('notice').textContent = '此瀏覽器不支援 Web Bluetooth，請用 Android Chrome 並以 localhost 或 HTTPS 開啟。模擬按鈕仍可使用。';
+} else {
+  $('connect').addEventListener('click', connect);
+}
+
+document.querySelectorAll('[data-sim]').forEach((b) => b.addEventListener('click', () => {
+  simSeq = (simSeq + 1) & 0xff;
+  onEventValue(new DataView(Uint8Array.of(simSeq, Number(b.dataset.sim), 80, 0).buffer), '模擬');
+}));
+
+renderStatus();
+setInterval(renderStatus, 1000);
+</script>
+</body>
+</html>
