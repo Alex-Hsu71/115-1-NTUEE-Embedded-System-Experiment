@@ -16,8 +16,12 @@
 #include "doa.h"
 #include "doa_synth.h"
 #include "features.h"
+#include "fusion.h"
+#include "kwd.h"
+#include "kwd_stub.h"
 #include "perf.h"
 #include "stats.h"
+#include "uart_cmd.h"
 
 extern UART_HandleTypeDef huart1;
 
@@ -36,7 +40,43 @@ static volatile uint32_t dropped_hops;
 
 static struct {
   stage_stat_t mfcc;
+  stage_stat_t kwd;
+  uint32_t     skipped_inferences;
 } kwd_stats;
+
+#ifndef DOA_DIAG
+#define DOA_DIAG 0
+#endif
+/* The DOA_DIAG raw snapshot (2 x 25 blocks x 960 x int32) also lives in SRAM3. */
+#define DOA_DIAG_ARENA_RESERVED (DOA_DIAG ? 2u * 25u * AUDIO_BLOCK_SAMPLES * 4u : 0u)
+
+/* ---- runtime configuration (UART commands) ----------------------------- */
+static volatile uint32_t    cfg_period_ms = KWD_PERIOD_MS_DEFAULT;
+static volatile uint32_t    cfg_cpu_us = KWD_CPU_US_DEFAULT;
+static volatile uint32_t    cfg_arena = KWD_ARENA_DEFAULT;
+static volatile uint32_t    pending_arena;            /* 0 = no change requested */
+static volatile fake_mode_t cfg_fake = FAKE_BUTTON;
+static volatile uint32_t    cfg_fake_timer_s = 5;
+
+/* KWD model arena: all of SRAM3 (linker section .kwd_arena). */
+#if DOA_DIAG_ARENA_RESERVED
+#define KWD_ARENA_ALLOC (KWD_ARENA_MAX - DOA_DIAG_ARENA_RESERVED)
+#else
+#define KWD_ARENA_ALLOC KWD_ARENA_MAX
+#endif
+static uint8_t kwd_arena[KWD_ARENA_ALLOC] __attribute__((section(".kwd_arena"), aligned(16)));
+
+/* Keyword events from KwdTask to the consumer (BLE in Task 7). */
+static osMessageQueueId_t event_queue;
+static volatile uint32_t events_total;
+
+/* USART1 line reception (interrupt driven, one byte at a time). */
+static uint8_t rx_byte;
+static char rx_line[48];
+static volatile uint32_t rx_len;
+static char cmd_line[48];
+static volatile uint8_t cmd_ready;
+#define FLAG_CMD 0x1u
 
 /* ---- shared pipeline state (guarded by taskENTER_CRITICAL) ------------ */
 static doa_frame_t doa_ring[DOA_RING_LEN];
@@ -127,6 +167,35 @@ void HAL_GPIO_EXTI_Callback(uint16_t pin)
   last_tick = now;
   button_t_ms = pending_block * AUDIO_BLOCK_MS;
   button_presses++;
+  if (cfg_fake == FAKE_BUTTON) kwd_stub_trigger();
+}
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h)
+{
+  if (h != &huart1) return;
+  char c = (char)rx_byte;
+  if (c == '\r' || c == '\n') {
+    if (rx_len > 0 && !cmd_ready) {
+      memcpy(cmd_line, rx_line, rx_len);
+      cmd_line[rx_len] = '\0';
+      cmd_ready = 1;
+      osThreadFlagsSet(monitor_task, FLAG_CMD);
+    }
+    rx_len = 0;
+  } else if (rx_len < sizeof rx_line - 1) {
+    rx_line[rx_len++] = c;
+  }
+  HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *h)
+{
+  if (h == &huart1) HAL_UART_Receive_IT(&huart1, &rx_byte, 1);   /* re-arm after overrun */
+}
+
+void USART1_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&huart1);
 }
 
 void app_start(void)
@@ -143,11 +212,18 @@ void app_start(void)
   perf_init();
   uart_mutex = osMutexNew(&uart_mutex_attr);
   hop_queue = osMessageQueueNew(KWS_HOP_QUEUE_LEN, sizeof(kws_hop_t), NULL);
+  event_queue = osMessageQueueNew(4, sizeof(kw_event_t), NULL);
   stage_stat_reset(&audio_stats.doa);
   stage_stat_reset(&kwd_stats.mfcc);
+  stage_stat_reset(&kwd_stats.kwd);
+  kwd_stub_set_cpu_us(cfg_cpu_us);
   monitor_task = osThreadNew(MonitorTask, NULL, &monitor_attr);
   audio_task = (TaskHandle_t)osThreadNew(AudioTask, NULL, &audio_attr);
   kwd_task = osThreadNew(KwdTask, NULL, &kwd_attr);
+
+  HAL_NVIC_SetPriority(USART1_IRQn, 6, 0);
+  HAL_NVIC_EnableIRQ(USART1_IRQn);
+  HAL_UART_Receive_IT(&huart1, &rx_byte, 1);
 }
 
 /* ---- AudioTask --------------------------------------------------------- */
@@ -282,17 +358,128 @@ static void KwdTask(void *arg)
 {
   (void)arg;
   static kws_hop_t hop_in;
+  static int8_t scores[KWD_N_CLASSES];
+  static doa_frame_t frames[DOA_RING_LEN];
+  uint32_t hops = 0, last_fake_ms = 0;
 
   features_init();
+  fusion_init();
+  kwd_init(kwd_arena, cfg_arena);
+
   for (;;) {
     if (osMessageQueueGet(hop_queue, &hop_in, NULL, osWaitForever) != osOK) continue;
+
+    if (pending_arena) {                   /* UART "arena" command */
+      cfg_arena = pending_arena;
+      pending_arena = 0;
+      kwd_init(kwd_arena, cfg_arena);
+    }
+
     uint32_t c0 = perf_cycles();
     features_push_hop(hop_in.hop);
     uint32_t c1 = perf_cycles();
     taskENTER_CRITICAL();
     stage_stat_add(&kwd_stats.mfcc, c1 - c0);
     taskEXIT_CRITICAL();
+
+    if (cfg_fake == FAKE_TIMER && hop_in.t_ms - last_fake_ms >= cfg_fake_timer_s * 1000u) {
+      last_fake_ms = hop_in.t_ms;
+      kwd_stub_trigger();
+    }
+
+    if (++hops % (cfg_period_ms / AUDIO_BLOCK_MS) != 0) continue;
+    /* The previous inference made us fall behind: skip this one. */
+    if (osMessageQueueGetCount(hop_queue) >= 2) {
+      kwd_stats.skipped_inferences++;
+      continue;
+    }
+
+    c0 = perf_cycles();
+    kwd_run(features_matrix(), MFCC_NUM_FRAMES, MFCC_NUM_COEFFS, scores, KWD_N_CLASSES);
+    c1 = perf_cycles();
+    taskENTER_CRITICAL();
+    stage_stat_add(&kwd_stats.kwd, c1 - c0);
+    taskEXIT_CRITICAL();
+
+    int n;
+    doa_ring_copy_since(0, frames, DOA_RING_LEN, &n);
+    kw_event_t ev;
+    if (fusion_on_scores(scores, KWD_N_CLASSES, hop_in.t_ms, frames, n, &ev)) {
+      events_total++;
+      osMessageQueuePut(event_queue, &ev, 0, 0);      /* never block inference */
+    }
   }
+}
+
+/* ---- budget report ----------------------------------------------------- */
+extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss, _estack;
+extern uint32_t _kwd_arena_start, _kwd_arena_end, _Min_Heap_Size, _Min_Stack_Size;
+
+#define RAM12_START 0x20000000u
+#define RAM12_SIZE  (256u * 1024u)
+#define FLASH_START 0x08000000u
+#define APP_FLASH_SIZE  (2048u * 1024u)
+
+static void print_budget(uint32_t cpu_pct, uint32_t drop, uint32_t skip)
+{
+  uint32_t flash_used = ((uint32_t)&_sidata - FLASH_START) + ((uint32_t)&_edata - (uint32_t)&_sdata);
+  uint32_t ram12_static = ((uint32_t)&_ebss - RAM12_START) + (uint32_t)&_Min_Heap_Size +
+                          (uint32_t)&_Min_Stack_Size;
+  uint32_t heap_min_free = (uint32_t)xPortGetMinimumEverFreeHeapSize();
+  uint32_t arena_max = (uint32_t)&_kwd_arena_end - (uint32_t)&_kwd_arena_start;
+
+  uart_printf("#BUDGET flash_used=%luK flash_free=%luK ram12_static=%luK ram12_free=%luK "
+              "heap_min_free=%luK\r\n",
+              (unsigned long)(flash_used / 1024u), (unsigned long)((APP_FLASH_SIZE - flash_used) / 1024u),
+              (unsigned long)(ram12_static / 1024u), (unsigned long)((RAM12_SIZE - ram12_static) / 1024u),
+              (unsigned long)(heap_min_free / 1024u));
+  uart_printf("#BUDGET ram3_arena_max=%luK arena_now=%luK period_ms=%lu kwd_cpu_us=%lu cpu=%lu%% "
+              "drop=%lu skip=%lu\r\n",
+              (unsigned long)(arena_max / 1024u), (unsigned long)(cfg_arena / 1024u),
+              (unsigned long)cfg_period_ms, (unsigned long)cfg_cpu_us, (unsigned long)cpu_pct,
+              (unsigned long)drop, (unsigned long)skip);
+}
+
+static void handle_command(uint32_t cpu_pct)
+{
+  uart_cmd_t c;
+  char line[sizeof cmd_line];
+  memcpy(line, cmd_line, sizeof line);
+  cmd_ready = 0;
+
+  if (uart_cmd_parse(line, &c) != 0) {
+    uart_printf("#ERR %s\r\n", line);
+    return;
+  }
+  switch (c.kind) {
+  case CMD_NONE:
+    return;
+  case CMD_ARENA:
+    pending_arena = c.value;
+    break;
+  case CMD_CPU:
+    cfg_cpu_us = c.value;
+    kwd_stub_set_cpu_us(c.value);
+    break;
+  case CMD_PERIOD:
+    cfg_period_ms = c.value;
+    break;
+  case CMD_FAKE:
+    cfg_fake_timer_s = c.value ? c.value : cfg_fake_timer_s;
+    cfg_fake = c.fake;
+    break;
+  case CMD_REPORT:
+    print_budget(cpu_pct, audio_capture_overruns(), kwd_stats.skipped_inferences);
+    break;
+  default:
+    break;
+  }
+  uart_printf("#OK %s\r\n", line);
+}
+
+static const char *dir_name(direction_t d)
+{
+  return d == DIR_LEFT ? "L" : d == DIR_RIGHT ? "R" : "U";
 }
 
 /* ---- MonitorTask ------------------------------------------------------- */
@@ -302,13 +489,33 @@ static void MonitorTask(void *arg)
   uart_printf("\r\n#BOOT firmware L4S5 sysclk=%lu\r\n",
               (unsigned long)HAL_RCC_GetSysClockFreq());
 
-  uint32_t t_s = 0, marks_seen = 0;
+  uint32_t t_s = 0, marks_seen = 0, cpu_pct = 0;
+  uint32_t last_idle = ulTaskGetIdleRunTimeCounter(), last_total = perf_cycles();
+  uint32_t next_tick = osKernelGetTickCount() + MONITOR_PERIOD_MS;
 #if DOA_TRACE_VALID
   uint32_t traced_until_ms = 0;
 #endif
   for (;;) {
-    osDelay(MONITOR_PERIOD_MS);
+    /* Serve UART commands immediately; everything below runs once a second. */
+    uint32_t now = osKernelGetTickCount();
+    if ((int32_t)(next_tick - now) > 0) {
+      uint32_t fl = osThreadFlagsWait(FLAG_CMD, osFlagsWaitAny, next_tick - now);
+      if (!(fl & osFlagsError) && (fl & FLAG_CMD) && cmd_ready) handle_command(cpu_pct);
+      continue;
+    }
+    next_tick += MONITOR_PERIOD_MS;
     t_s++;
+
+    uint32_t idle = ulTaskGetIdleRunTimeCounter(), total = perf_cycles();
+    uint32_t d_total = total - last_total, d_idle = idle - last_idle;
+    cpu_pct = d_total ? 100u - (uint32_t)((uint64_t)d_idle * 100u / d_total) : 0u;
+    last_idle = idle;
+    last_total = total;
+
+    kw_event_t ev;
+    while (osMessageQueueGet(event_queue, &ev, NULL, 0) == osOK)
+      uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u\r\n", ev.seq, dir_name(ev.dir),
+                  ev.confidence, ev.keyword_id);
 
     if (button_presses != marks_seen) {
       marks_seen = button_presses;
@@ -374,25 +581,33 @@ static void MonitorTask(void *arg)
       }
     }
 #endif
-    stage_stat_t mfcc;
+    stage_stat_t mfcc, kwd;
     taskENTER_CRITICAL();
     mfcc = kwd_stats.mfcc;
+    kwd = kwd_stats.kwd;
     stage_stat_reset(&kwd_stats.mfcc);
+    stage_stat_reset(&kwd_stats.kwd);
     taskEXIT_CRITICAL();
 
     char td[16], cf[16];
-    uart_printf("#STAT t=%lus drop=%lu dropped_hops=%lu audio_us=%lu/%lu mfcc_us=%lu/%lu "
-                "valid=%lu tdoa=%s conf=%s heap_min=%u mon_hwm=%lu audio_hwm=%lu kwd_hwm=%lu\r\n",
+    uart_printf("#STAT t=%lus cpu=%lu%% drop=%lu dropped_hops=%lu skip=%lu events=%lu "
+                "audio_us=%lu/%lu mfcc_us=%lu/%lu kwd_us=%lu/%lu valid=%lu tdoa=%s conf=%s\r\n",
                 (unsigned long)t_s,
+                (unsigned long)cpu_pct,
                 (unsigned long)audio_capture_overruns(),
                 (unsigned long)dropped_hops,
+                (unsigned long)kwd_stats.skipped_inferences,
+                (unsigned long)events_total,
                 (unsigned long)perf_cycles_to_us(stage_stat_avg(&doa)),
                 (unsigned long)perf_cycles_to_us(doa.max),
                 (unsigned long)perf_cycles_to_us(stage_stat_avg(&mfcc)),
                 (unsigned long)perf_cycles_to_us(mfcc.max),
+                (unsigned long)perf_cycles_to_us(stage_stat_avg(&kwd)),
+                (unsigned long)perf_cycles_to_us(kwd.max),
                 (unsigned long)valid,
                 fmt1(td, sizeof td, last.tdoa_us),
-                fmt1(cf, sizeof cf, last.confidence),
+                fmt1(cf, sizeof cf, last.confidence));
+    uart_printf("#MEM heap_min=%u mon_hwm=%lu audio_hwm=%lu kwd_hwm=%lu\r\n",
                 (unsigned)xPortGetMinimumEverFreeHeapSize(),
                 (unsigned long)(uxTaskGetStackHighWaterMark(monitor_task) * sizeof(StackType_t)),
                 (unsigned long)(uxTaskGetStackHighWaterMark(audio_task) * sizeof(StackType_t)),

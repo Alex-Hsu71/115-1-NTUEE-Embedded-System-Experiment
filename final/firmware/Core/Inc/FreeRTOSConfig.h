@@ -172,6 +172,7 @@ extern unsigned long perf_cycles(void);
 #define configGENERATE_RUN_TIME_STATS 1
 #define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS()  /* DWT enabled in app_start() */
 #define portGET_RUN_TIME_COUNTER_VALUE()          perf_cycles()
+#define INCLUDE_xTaskGetIdleTaskHandle 1   /* ulTaskGetIdleRunTimeCounter() for CPU load */
 /* Section where parameter definitions can be added (for instance, to override default ones in FreeRTOS.h) */
 /* USER CODE END Defines */
 

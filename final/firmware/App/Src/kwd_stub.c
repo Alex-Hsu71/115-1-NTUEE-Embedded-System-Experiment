@@ -1,19 +1,24 @@
 /* KWD stub: consumes realistic resources without a model (spec 5.3 "kwd").
- * - RAM: every run reads and writes every byte of the arena it was given.
+ * - RAM: every run writes every byte of the arena it was given (one pass).
  * - Flash: kwd_fake_weights (KWD_FAKE_WEIGHTS_BYTES) is read in full each run,
  *   so the linker keeps it and the map reports it like real model weights.
- * - CPU: MAC work continues until cpu_us has elapsed (DWT cycle counter),
- *   checked every 1024 MACs after at least one full pass. */
+ * - CPU: after that pass, MACs over features x weights continue until cpu_us
+ *   has elapsed (DWT cycle counter, checked every CHECK_EVERY MACs).
+ * Results go to a volatile sink so the compiler cannot drop any of the work.
+ * The mandatory pass is word-wide to keep its own cost well below 1 ms. */
 #include "kwd.h"
 #include "kwd_stub.h"
+
+#include <string.h>
 
 #include "app_config.h"
 #include "perf.h"
 
-#define CHECK_EVERY 1024u
+#define CHECK_EVERY 256u
+#define W_WORDS     (KWD_FAKE_WEIGHTS_BYTES / 4u)
 
-/* Odd, non-zero values so every MAC visibly changes the arena. */
-__attribute__((used)) static const int8_t kwd_fake_weights[KWD_FAKE_WEIGHTS_BYTES] = {
+/* Odd, non-zero bytes. */
+__attribute__((used, aligned(4))) static const int8_t kwd_fake_weights[KWD_FAKE_WEIGHTS_BYTES] = {
   [0 ... KWD_FAKE_WEIGHTS_BYTES - 1] = 37
 };
 
@@ -22,6 +27,7 @@ static size_t arena_n;
 static uint32_t cpu_us = KWD_CPU_US_DEFAULT;
 static volatile uint8_t trigger_pending;
 static int hit_remaining;
+volatile uint32_t kwd_stub_sink;   /* keeps every computed value observable */
 
 void kwd_stub_set_cpu_us(uint32_t us) { cpu_us = us; }
 void kwd_stub_trigger(void) { trigger_pending = 1; }
@@ -34,26 +40,50 @@ int kwd_init(uint8_t *arena, size_t arena_bytes)
   return 0;
 }
 
+/* Reads every weight word once. */
+static uint32_t read_all_weights(void)
+{
+  const uint32_t *w = (const uint32_t *)(const void *)kwd_fake_weights;
+  uint32_t acc = 0;
+  for (uint32_t k = 0; k < W_WORDS; k++) acc += w[k] ^ (acc >> 3);
+  return acc;
+}
+
+/* XORs 0x01 into bit 0 of every arena byte: every byte is read and written. */
+static void touch_arena(uint32_t salt)
+{
+  uint8_t *p = arena_p;
+  size_t n = arena_n;
+  while (n && ((uintptr_t)p & 3u)) { *p++ ^= 0x01u; n--; }
+  uint32_t pattern = 0x01010101u | (salt & 0xFEFEFEFEu);
+  uint32_t *q = (uint32_t *)(void *)p;
+  for (size_t i = 0; i < n / 4u; i++) q[i] ^= pattern;
+  p += (n / 4u) * 4u;
+  for (size_t i = 0; i < (n & 3u); i++) p[i] ^= 0x01u;
+}
+
 int kwd_run(const int8_t *features, int n_frames, int n_coeffs, int8_t *scores, int n_classes)
 {
   if (arena_p == NULL || n_frames <= 0 || n_coeffs <= 0 || n_classes <= 0) return -1;
 
-  const size_t in_len = (size_t)n_frames * (size_t)n_coeffs;
-  const size_t one_pass = arena_n > KWD_FAKE_WEIGHTS_BYTES ? arena_n : KWD_FAKE_WEIGHTS_BYTES;
-  const volatile int8_t *w = kwd_fake_weights;   /* volatile: reads cannot be folded */
-  const uint32_t budget = perf_us_to_cycles(cpu_us);
   const uint32_t start = perf_cycles();
-  size_t a = 0, f = 0, k = 0;
+  const uint32_t budget = perf_us_to_cycles(cpu_us);
+  const size_t in_len = (size_t)n_frames * (size_t)n_coeffs;
 
-  for (size_t i = 0;; i++) {
-    arena_p[a] = (uint8_t)(arena_p[a] + features[f] * w[k]);
-    if (++a == arena_n) a = 0;
-    if (++f == in_len) f = 0;
-    if (++k == KWD_FAKE_WEIGHTS_BYTES) k = 0;
-    if ((i % CHECK_EVERY) == CHECK_EVERY - 1 && i + 1 >= one_pass &&
-        (uint32_t)(perf_cycles() - start) >= budget)
-      break;
+  uint32_t acc = read_all_weights();
+  touch_arena(acc);
+
+  /* Burn the remaining budget with int8 MACs (like a quantised conv layer). */
+  int32_t mac = 0;
+  size_t f = 0, k = 0;
+  while ((uint32_t)(perf_cycles() - start) < budget) {
+    for (uint32_t i = 0; i < CHECK_EVERY; i++) {
+      mac += (int32_t)features[f] * (int32_t)kwd_fake_weights[k];
+      if (++f == in_len) f = 0;
+      if (++k == KWD_FAKE_WEIGHTS_BYTES) k = 0;
+    }
   }
+  kwd_stub_sink = acc + (uint32_t)mac;
 
   if (trigger_pending) {
     trigger_pending = 0;

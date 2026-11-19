@@ -35,6 +35,7 @@ add_library(app_host STATIC
   ${FW}/App/Src/features.c
   ${FW}/App/Src/kwd_stub.c
   ${FW}/App/Src/fusion.c
+  ${FW}/App/Src/uart_cmd.c
   fakes/perf_fake.c
 )
 target_include_directories(app_host PUBLIC ${FW}/App/Inc ${CMAKE_CURRENT_SOURCE_DIR})
@@ -53,6 +54,7 @@ add_host_test(test_decim)
 add_host_test(test_features)
 add_host_test(test_kwd_stub)
 add_host_test(test_fusion)
+add_host_test(test_uart_cmd)
 
 # MFCC is compared against the ARM ML-KWS reference implementation (C++).
 add_executable(test_mfcc test_mfcc.cpp ref/mlkws_mfcc.cpp)
