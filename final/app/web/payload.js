@@ -32,8 +32,12 @@ export function parseEvent(dv) {
   };
 }
 
+// Firmware sends all three angles as INT8_MIN (FUSION_ANGLE_UNKNOWN) when it can't estimate a cone.
+const ANGLE_UNKNOWN = -128;
+
 function parseCone(dv) {
   const cone = { center: dv.getInt8(4), left: dv.getInt8(5), right: dv.getInt8(6) };
+  if (Object.values(cone).every((v) => v === ANGLE_UNKNOWN)) return null;
   for (const v of Object.values(cone)) {
     if (v < -90 || v > 90) throw new Error(`角度 ${v}° 超出 ±90°`);
   }

@@ -98,3 +98,9 @@ test('angleText', () => {
   assert.equal(angleText({ center: -45, left: -60, right: -30 }), '左前或左後 45°（範圍 30°～60°）');
   assert.equal(angleText({ center: 0, left: -20, right: 20 }), '正前或正後（範圍 左20°～右20°）');
 });
+
+test('parseEvent 7-byte with unknown angles (-128) has no cone but is still an event', () => {
+  const ev = parseEvent(dv(9, 2, 100, 2, 0x80, 0x80, 0x80));
+  assert.equal(ev.direction, 'U');
+  assert.equal(ev.cone, null);
+});
