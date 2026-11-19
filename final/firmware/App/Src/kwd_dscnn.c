@@ -16,6 +16,7 @@
 #include "arm_nnfunctions.h"
 #include "ds_cnn_weights.h"
 #include "local_NN.h"
+#include "perf.h"
 
 /* ---- network shape (ds_cnn.h) ------------------------------------------ */
 #define IN_X        10          /* MFCC coefficients */
@@ -66,12 +67,29 @@ static const q7_t conv5_pw_bias[CH] = CONV5_PW_BIAS;
 static const q7_t final_fc_wt[CH * OUT_DIM] = FINAL_FC_WT;
 static const q7_t final_fc_bias[OUT_DIM] = FINAL_FC_BIAS;
 
-static const q7_t *const ds_wt[4]   = { conv2_ds_wt, conv3_ds_wt, conv4_ds_wt, conv5_ds_wt };
-static const q7_t *const ds_bias[4] = { conv2_ds_bias, conv3_ds_bias, conv4_ds_bias, conv5_ds_bias };
-static const q7_t *const pw_wt[4]   = { conv2_pw_wt, conv3_pw_wt, conv4_pw_wt, conv5_pw_wt };
-static const q7_t *const pw_bias[4] = { conv2_pw_bias, conv3_pw_bias, conv4_pw_bias, conv5_pw_bias };
+static const q7_t *const flash_ds_wt[4]   = { conv2_ds_wt, conv3_ds_wt, conv4_ds_wt, conv5_ds_wt };
+static const q7_t *const flash_ds_bias[4] = { conv2_ds_bias, conv3_ds_bias, conv4_ds_bias, conv5_ds_bias };
+static const q7_t *const flash_pw_wt[4]   = { conv2_pw_wt, conv3_pw_wt, conv4_pw_wt, conv5_pw_wt };
+static const q7_t *const flash_pw_bias[4] = { conv2_pw_bias, conv3_pw_bias, conv4_pw_bias, conv5_pw_bias };
+
+/* Weights the kernels read: flash, or a copy in the arena when it is large
+ * enough (flash at 5 wait states starves the weight-streaming kernels). */
+#define WEIGHT_BYTES (sizeof conv1_wt + sizeof conv1_bias + 4 * (CH * 9 + CH + CH * CH + CH)                       + sizeof final_fc_wt + 4 /* fc bias, rounded */ + 16 * 4 /* alignment */)
+static const q7_t *w_conv1, *b_conv1, *w_fc, *b_fc;
+static const q7_t *ds_wt[4], *ds_bias[4], *pw_wt[4], *pw_bias[4];
+static int weights_in_ram;
+
+static const q7_t *place(uint8_t **dst, const q7_t *src, size_t n)
+{
+  if (dst == NULL) return src;
+  q7_t *d = (q7_t *)*dst;
+  memcpy(d, src, n);
+  *dst += (n + 3u) & ~3u;          /* keep every array 4-byte aligned for SIMD loads */
+  return d;
+}
 
 static q7_t *buffer1, *buffer2, *col_buffer;
+static uint32_t prof[KWD_PROF_N];   /* cycles of the last run, per stage */
 static volatile uint8_t trigger_pending;
 static int hit_remaining;
 
@@ -82,6 +100,20 @@ int kwd_init(uint8_t *arena, size_t arena_bytes)
   buffer1 = (q7_t *)arena;
   buffer2 = buffer1 + ACT_BYTES;
   col_buffer = buffer2 + ACT_BYTES;
+
+  uint8_t *cursor = arena + SCRATCH_BYTES, **dst = NULL;
+  weights_in_ram = arena_bytes >= SCRATCH_BYTES + WEIGHT_BYTES;
+  if (weights_in_ram) dst = &cursor;
+  w_conv1 = place(dst, conv1_wt, sizeof conv1_wt);
+  b_conv1 = place(dst, conv1_bias, sizeof conv1_bias);
+  for (int l = 0; l < 4; l++) {
+    ds_wt[l] = place(dst, flash_ds_wt[l], CH * 9);
+    ds_bias[l] = place(dst, flash_ds_bias[l], CH);
+    pw_wt[l] = place(dst, flash_pw_wt[l], CH * CH);
+    pw_bias[l] = place(dst, flash_pw_bias[l], CH);
+  }
+  w_fc = place(dst, final_fc_wt, sizeof final_fc_wt);
+  b_fc = place(dst, final_fc_bias, sizeof final_fc_bias);
   trigger_pending = 0;
   hit_remaining = 0;
   return 0;
@@ -92,13 +124,32 @@ size_t kwd_arena_required(void)
   return SCRATCH_BYTES;
 }
 
+size_t kwd_arena_fast(void)
+{
+  return SCRATCH_BYTES + WEIGHT_BYTES;
+}
+
+int kwd_weights_in_ram(void)
+{
+  return weights_in_ram;
+}
+
+void kwd_dscnn_profile(uint32_t out[KWD_PROF_N])
+{
+  memcpy(out, prof, sizeof prof);
+}
+
 void kwd_dscnn_run_raw(const int8_t *in, int8_t out[OUT_DIM])
 {
+  uint32_t t = perf_cycles(), t1;
+  memset(prof, 0, sizeof prof);
+#define PROF(i) do { t1 = perf_cycles(); prof[i] += t1 - t; t = t1; } while (0)
   /* conv1: regular convolution */
-  arm_convolve_HWC_q7_basic_nonsquare((const q7_t *)in, IN_X, IN_Y, 1, conv1_wt, CH, C1_KX, C1_KY,
-                                      C1_PX, C1_PY, C1_SX, C1_SY, conv1_bias, C1_BIAS_LSHIFT,
+  arm_convolve_HWC_q7_basic_nonsquare((const q7_t *)in, IN_X, IN_Y, 1, w_conv1, CH, C1_KX, C1_KY,
+                                      C1_PX, C1_PY, C1_SX, C1_SY, b_conv1, C1_BIAS_LSHIFT,
                                       C1_OUT_RSHIFT, buffer1, OX, OY, (q15_t *)col_buffer, NULL);
   arm_relu_q7(buffer1, ACT_BYTES);
+  PROF(0);
 
   /* conv2..conv5: depthwise 3x3 + pointwise 1x1 (batch norm folded) */
   for (int l = 0; l < 4; l++) {
@@ -106,15 +157,19 @@ void kwd_dscnn_run_raw(const int8_t *in, int8_t out[OUT_DIM])
                                                   ds_bias[l], ds_bias_ls[l], ds_out_rs[l], buffer2,
                                                   OX, OY, (q15_t *)col_buffer, NULL);
     arm_relu_q7(buffer2, ACT_BYTES);
+    PROF(1);
     arm_convolve_1x1_HWC_q7_fast_nonsquare(buffer2, OX, OY, CH, pw_wt[l], CH, 1, 1, 0, 0, 1, 1,
                                            pw_bias[l], pw_bias_ls[l], pw_out_rs[l], buffer1, OX, OY,
                                            (q15_t *)col_buffer, NULL);
     arm_relu_q7(buffer1, ACT_BYTES);
+    PROF(2);
   }
 
   arm_avepool_q7_HWC_nonsquare(buffer1, OX, OY, CH, OX, OY, 0, 0, 1, 1, 1, 1, NULL, buffer2, 2);
-  arm_fully_connected_q7(buffer2, final_fc_wt, CH, OUT_DIM, FC_BIAS_LSHIFT, FC_OUT_RSHIFT,
-                         final_fc_bias, (q7_t *)out, (q15_t *)col_buffer);
+  arm_fully_connected_q7(buffer2, w_fc, CH, OUT_DIM, FC_BIAS_LSHIFT, FC_OUT_RSHIFT,
+                         b_fc, (q7_t *)out, (q15_t *)col_buffer);
+  PROF(3);
+#undef PROF
 }
 
 int kwd_run(const int8_t *features, int n_frames, int n_coeffs, int8_t *scores, int n_classes)

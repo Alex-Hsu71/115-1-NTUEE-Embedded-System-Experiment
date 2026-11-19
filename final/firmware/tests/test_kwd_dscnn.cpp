@@ -18,7 +18,7 @@
 static const int16_t wav[16000] = WAVE_DATA;
 static const char *const names[12] = { "silence", "unknown", "yes", "no", "up", "down",
                                        "left", "right", "on", "off", "stop", "go" };
-static uint8_t arena[20 * 1024];
+static uint8_t arena[48 * 1024];
 
 static int top_class(const q7_t *s, int n)
 {
@@ -55,6 +55,22 @@ static void test_port_matches_reference_random(void)
     if (memcmp(a, b, sizeof a) != 0) mismatches++;
   }
   CHECK(mismatches == 0);
+}
+
+static void test_weights_in_ram_same_output(void)
+{
+  TEST_BEGIN("weights_in_ram_same_output");
+  CHECK(kwd_arena_fast() <= sizeof arena);
+  q7_t in[490], a[12], b[12];
+  srand(99);
+  for (int i = 0; i < 490; i++) in[i] = (q7_t)(rand() % 256 - 128);
+  CHECK(kwd_init(arena, kwd_arena_required()) == 0);     // weights stay in "flash"
+  CHECK(kwd_weights_in_ram() == 0);
+  kwd_dscnn_run_raw(in, a);
+  CHECK(kwd_init(arena, sizeof arena) == 0);             // weights copied into the arena
+  CHECK(kwd_weights_in_ram() == 1);
+  kwd_dscnn_run_raw(in, b);
+  CHECK(memcmp(a, b, sizeof a) == 0);
 }
 
 static void test_wav_pipeline(void)
@@ -108,6 +124,7 @@ int main(void)
 {
   test_arena_and_args();
   test_port_matches_reference_random();
+  test_weights_in_ram_same_output();
   test_wav_pipeline();
   test_trigger_forces_target();
   TEST_MAIN_END();

@@ -21,6 +21,9 @@
 #include "fusion.h"
 #include "kwd.h"
 #include "kwd_stub.h"
+#if KWD_MODEL_DSCNN
+#include "kwd_dscnn.h"
+#endif
 #include "perf.h"
 #include "stats.h"
 #include "uart_cmd.h"
@@ -416,6 +419,15 @@ static void KwdTask(void *arg)
     stage_stat_add(&kwd_stats.kwd, c1 - c0);
     taskEXIT_CRITICAL();
 
+#if KWD_TRACE
+    {
+      int top = 0;
+      for (int k = 1; k < KWD_N_CLASSES; k++) if (scores[k] > scores[top]) top = k;
+      if (top >= 2 && scores[top] >= 64)          /* a keyword above 50%: log it */
+        uart_printf("#KWS t=%lu top=%d score=%d\r\n", (unsigned long)hop_in.t_ms, top, scores[top]);
+    }
+#endif
+
     int n;
     doa_ring_copy_since(0, frames, DOA_RING_LEN, &n);
     kw_event_t ev;
@@ -453,6 +465,14 @@ static void print_budget(uint32_t cpu_pct, uint32_t drop, uint32_t skip)
               (unsigned long)(arena_max / 1024u), (unsigned long)(cfg_arena / 1024u),
               (unsigned long)cfg_period_ms, (unsigned long)cfg_cpu_us, (unsigned long)cpu_pct,
               (unsigned long)drop, (unsigned long)skip);
+#if KWD_MODEL_DSCNN
+  uint32_t p[KWD_PROF_N];
+  kwd_dscnn_profile(p);
+  uart_printf("#KWDPROF conv1_us=%lu dw_us=%lu pw_us=%lu pool_fc_us=%lu arena_need=%lu\r\n",
+              (unsigned long)perf_cycles_to_us(p[0]), (unsigned long)perf_cycles_to_us(p[1]),
+              (unsigned long)perf_cycles_to_us(p[2]), (unsigned long)perf_cycles_to_us(p[3]),
+              (unsigned long)kwd_arena_required());
+#endif
 }
 
 static void handle_command(uint32_t cpu_pct)

@@ -30,7 +30,11 @@
 #define KWS_FS_HZ              16000u
 #define KWS_HOP                320u        /* 20 ms                             */
 #define KWS_WIN                640u        /* 40 ms                             */
+#if KWD_MODEL_DSCNN
+#define KWS_HOP_QUEUE_LEN      12u         /* holds the hops that arrive during one ~112 ms inference */
+#else
 #define KWS_HOP_QUEUE_LEN      4u
+#endif
 #define MFCC_FFT_LEN           1024u
 #define MFCC_NUM_COEFFS        10
 #define MFCC_NUM_FRAMES        49
@@ -40,9 +44,17 @@
 #define MFCC_MEL_HIGH_HZ       4000        /* ML-KWS mfcc.h MEL_HIGH_FREQ        */
 
 /* ---- KWD (stub until the real model lands) ---------------------------- */
+#if KWD_MODEL_DSCNN
+#define KWD_PERIOD_MS_DEFAULT  200u        /* DS-CNN ~112 ms per inference on this board */
+#else
 #define KWD_PERIOD_MS_DEFAULT  40u
+#endif
 #define KWD_ARENA_MAX          (384u * 1024u)   /* whole SRAM3              */
+#if KWD_MODEL_DSCNN
+#define KWD_ARENA_DEFAULT      (48u * 1024u)    /* DS-CNN scratch 18 304 B + weight copy in RAM */
+#else
 #define KWD_ARENA_DEFAULT      (20u * 1024u)
+#endif
 #define KWD_FAKE_WEIGHTS_BYTES 40960u
 #define KWD_CPU_US_DEFAULT     10000u
 #define KWD_N_CLASSES          12
@@ -68,5 +80,6 @@
 #define BLE_STATUS_PERIOD_MS   2000u
 #define MONITOR_PERIOD_MS      1000u
 #define DOA_TRACE_VALID        0           /* 1: print every valid DOA frame (calibration) */
+#define KWD_TRACE              1           /* 1: print "#KWS" when a keyword scores above 50% */
 
 #endif /* APP_CONFIG_H */

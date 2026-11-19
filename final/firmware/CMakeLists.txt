@@ -94,9 +94,13 @@ elseif(KWD_MODEL STREQUAL "dscnn")
         App/Model/ds_cnn/arm_avepool_q7_HWC_nonsquare.c
         ${CMSIS_NN_SRC})
     target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App/Model/ds_cnn)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE KWD_MODEL_DSCNN=1)
     # The __SIMD32 pointer casts in these kernels break strict aliasing.
+    # -O3 for the inference hot path (the rest of the image stays -Os).
     set_source_files_properties(${CMSIS_NN_SRC} App/Model/ds_cnn/arm_avepool_q7_HWC_nonsquare.c
-        PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing")
+        PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing;$<$<CONFIG:Release>:-O3>")
+    set_source_files_properties(App/Src/kwd_dscnn.c
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
 else()
     message(FATAL_ERROR "KWD_MODEL must be dscnn or stub")
 endif()
