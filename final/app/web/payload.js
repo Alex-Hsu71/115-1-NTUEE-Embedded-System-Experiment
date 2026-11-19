@@ -13,8 +13,12 @@ const STATES = ['idle', 'listening', 'cooldown'];
 const KEYWORD_NAMES = {};
 const DEFAULT_NAME = '小明';
 
+// Event is 4 bytes (seq, dir, conf, kw), or 7 bytes with the DOA cone appended:
+// center, left edge, right edge as int8 degrees, -90 (left) .. 0 (front) .. +90 (right).
 export function parseEvent(dv) {
-  if (dv.byteLength !== 4) throw new Error(`Event 長度 ${dv.byteLength}，應為 4`);
+  if (dv.byteLength !== 4 && dv.byteLength !== 7) {
+    throw new Error(`Event 長度 ${dv.byteLength}，應為 4 或 7`);
+  }
   const d = dv.getUint8(1);
   if (d >= DIRECTIONS.length) throw new Error(`未知方向值 ${d}`);
   const keywordId = dv.getUint8(3);
@@ -24,7 +28,37 @@ export function parseEvent(dv) {
     confidence: dv.getUint8(2),
     keywordId,
     name: KEYWORD_NAMES[keywordId] ?? DEFAULT_NAME,
+    cone: dv.byteLength === 7 ? parseCone(dv) : null,
   };
+}
+
+function parseCone(dv) {
+  const cone = { center: dv.getInt8(4), left: dv.getInt8(5), right: dv.getInt8(6) };
+  for (const v of Object.values(cone)) {
+    if (v < -90 || v > 90) throw new Error(`角度 ${v}° 超出 ±90°`);
+  }
+  if (!(cone.left <= cone.center && cone.center <= cone.right)) {
+    throw new Error(`扇形邊界錯誤 ${cone.left}/${cone.center}/${cone.right}`);
+  }
+  return cone;
+}
+
+// Two mics can't tell front from back, so the cone is drawn twice: in front and mirrored behind.
+// Bearings: 0 = front, clockwise (+90 = right, 180 = back). Mirror of θ is 180 − θ.
+export function coneSectors({ center, left, right }) {
+  return {
+    front: { from: left, to: right, center },
+    back: { from: 180 - right, to: 180 - left, center: 180 - center },
+  };
+}
+
+export function angleText({ center, left, right }) {
+  const side = center > 0 ? '右' : center < 0 ? '左' : '正';
+  const range = left < 0 && right > 0
+    ? `左${-left}°～右${right}°`
+    : `${Math.min(Math.abs(left), Math.abs(right))}°～${Math.max(Math.abs(left), Math.abs(right))}°`;
+  const where = center === 0 ? '正前或正後' : `${side}前或${side}後 ${Math.abs(center)}°`;
+  return `${where}（範圍 ${range}）`;
 }
 
 export function parseStatus(dv) {

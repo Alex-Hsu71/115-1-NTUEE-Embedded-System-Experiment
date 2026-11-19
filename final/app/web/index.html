@@ -28,6 +28,21 @@
   #arrow { font-size: 120px; line-height: 1; font-weight: 700; color: var(--accent); }
   #card[data-dir="U"] #arrow { color: var(--warn); }
   #text { font-size: 26px; font-weight: 700; }
+  #angle { font-size: 17px; }
+  #angle:empty { display: none; }
+  #compass { width: 100%; max-width: 280px; margin: 0 auto; display: block; }
+  #compass[hidden], #arrow[hidden] { display: none; }
+  #compass .ring { fill: none; stroke: var(--line); stroke-width: 1.5; }
+  #compass .axis { stroke: var(--line); stroke-width: 1; }
+  #compass .label { fill: var(--muted); font-size: 13px; text-anchor: middle; dominant-baseline: central; }
+  #compass .front { fill: var(--accent); fill-opacity: .55; stroke: var(--accent); stroke-width: 1.5; }
+  #compass .back { fill: var(--accent); fill-opacity: .18; stroke: var(--accent); stroke-width: 1.2; stroke-dasharray: 4 3; }
+  #compass .ray { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+  #compass .ray.back-ray { stroke-opacity: .4; stroke-width: 2; }
+  #card[data-dir="U"] #compass .front, #card[data-dir="U"] #compass .back { fill: var(--warn); stroke: var(--warn); }
+  #card[data-dir="U"] #compass .ray { stroke: var(--warn); }
+  #compass .head { fill: var(--card); stroke: var(--fg); stroke-width: 2; }
+  #compass .nose { fill: var(--fg); }
   #meta { color: var(--muted); font-size: 15px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
   button { flex: 1; min-width: 90px; font-size: 17px; padding: 14px 8px; border-radius: 12px;
@@ -48,7 +63,23 @@
   <div id="notice"></div>
   <section id="card" data-dir="">
     <div id="arrow">·</div>
+    <svg id="compass" viewBox="-120 -120 240 240" hidden aria-label="聲音方向">
+      <circle class="ring" r="100"></circle>
+      <line class="axis" x1="-100" y1="0" x2="100" y2="0"></line>
+      <line class="axis" x1="0" y1="-100" x2="0" y2="100"></line>
+      <path id="backFan" class="back"></path>
+      <path id="frontFan" class="front"></path>
+      <line id="backRay" class="ray back-ray"></line>
+      <line id="frontRay" class="ray"></line>
+      <circle class="head" r="12"></circle>
+      <path class="nose" d="M -5 -11 L 0 -19 L 5 -11 Z"></path>
+      <text class="label" x="0" y="-111">前</text>
+      <text class="label" x="0" y="111">後</text>
+      <text class="label" x="-111" y="0">左</text>
+      <text class="label" x="111" y="0">右</text>
+    </svg>
     <div id="text">等待叫名</div>
+    <div id="angle"></div>
     <div id="meta">&nbsp;</div>
   </section>
   <div class="row"><button id="connect" class="primary">連線</button></div>
@@ -63,7 +94,7 @@
 <script type="module">
 import {
   DEVICE_NAME, SERVICE_UUID, EVENT_UUID, STATUS_UUID,
-  parseEvent, parseStatus, eventText, createEventFilter, linkState,
+  parseEvent, parseStatus, eventText, createEventFilter, linkState, coneSectors, angleText,
 } from './payload.js';
 
 const LOG_MAX = 20;
@@ -96,9 +127,41 @@ function onEventValue(dv, source) {
   if (navigator.vibrate) navigator.vibrate(300);
   $('card').dataset.dir = ev.direction;
   $('arrow').textContent = ARROWS[ev.direction];
+  $('arrow').hidden = !!ev.cone;
+  $('compass').toggleAttribute('hidden', !ev.cone);   // SVG has no .hidden property
+  if (ev.cone) drawCone(ev.cone);
   $('text').textContent = eventText(ev);
+  $('angle').textContent = ev.cone ? angleText(ev.cone) : '';
   $('meta').textContent = `信心 ${ev.confidence}% · #${ev.seq} · ${time()}`;
-  log(`${source} #${ev.seq} ${ev.direction} ${ev.confidence}% kw=${ev.keywordId}`);
+  const coneLog = ev.cone ? ` ${ev.cone.left}/${ev.cone.center}/${ev.cone.right}°` : '';
+  log(`${source} #${ev.seq} ${ev.direction} ${ev.confidence}% kw=${ev.keywordId}${coneLog}`);
+}
+
+// Bearing in degrees: 0 = front (up), clockwise.
+const FAN_R = 96;
+const pt = (deg, r = FAN_R) => {
+  const a = deg * Math.PI / 180;
+  return [(r * Math.sin(a)).toFixed(1), (-r * Math.cos(a)).toFixed(1)];
+};
+const fanPath = ({ from, to }) => {
+  const [x1, y1] = pt(from);
+  const [x2, y2] = pt(to);
+  const large = to - from > 180 ? 1 : 0;
+  return `M 0 0 L ${x1} ${y1} A ${FAN_R} ${FAN_R} 0 ${large} 1 ${x2} ${y2} Z`;
+};
+const setRay = (id, deg) => {
+  const [x, y] = pt(deg, FAN_R + 4);
+  const el = $(id);
+  el.setAttribute('x1', 0); el.setAttribute('y1', 0);
+  el.setAttribute('x2', x); el.setAttribute('y2', y);
+};
+
+function drawCone(cone) {
+  const { front, back } = coneSectors(cone);
+  $('frontFan').setAttribute('d', fanPath(front));
+  $('backFan').setAttribute('d', fanPath(back));
+  setRay('frontRay', front.center);
+  setRay('backRay', back.center);
 }
 
 function onStatusValue(dv) {
@@ -172,9 +235,14 @@ if (!navigator.bluetooth) {
   $('connect').addEventListener('click', connect);
 }
 
+// Sample cones per simulated direction: [center, left edge, right edge] in degrees.
+const SIM_CONES = { 0: [-50, -70, -30], 1: [40, 20, 60], 2: [0, -80, 80] };
 document.querySelectorAll('[data-sim]').forEach((b) => b.addEventListener('click', () => {
   simSeq = (simSeq + 1) & 0xff;
-  onEventValue(new DataView(Uint8Array.of(simSeq, Number(b.dataset.sim), 80, 0).buffer), '模擬');
+  const dir = Number(b.dataset.sim);
+  const bytes = Int8Array.of(0, dir, 80, 0, ...SIM_CONES[dir]);
+  bytes[0] = (simSeq << 24) >> 24;   // seq is u8 on the wire; store it as the same bit pattern
+  onEventValue(new DataView(bytes.buffer), '模擬');
 }));
 
 renderStatus();

@@ -20,8 +20,10 @@ DOA 設計（`2026-11-19-doa-pipeline-resource-design.md`）只做到板子送�
   - Service `f2269328-c07c-4116-9918-222d1069d3ba`，廣播名 `NameAlert`
   - Event（notify + read）`dba22a1d-d8db-48b8-afc5-974ffe7f5dc5`：7 bytes `seq u8, direction u8 (0=L,1=R,2=U), confidence u8 0–100, keyword_id u8, angle i8, angle_left i8, angle_right i8`
     - 角度單位為度，0 = 正前（或正後），負 = 左、正 = 右，−90…+90；`0x80`（−128）= 角度不明。前後無法區分 → 畫面以「前後鏡像的扇形」呈現（像 Google Maps 的方向光錐，上下各一片）。也接受舊版 4 bytes（無角度，只顯示左右）。
+  - **Event 擴充（方向扇形，2026-11-19 使用者同意）**：在原 4 bytes 後接 3 bytes → 共 7 bytes：`center_deg i8, left_edge_deg i8, right_edge_deg i8`。角度範圍 −90…+90，**負值 = 左、0 = 正前、正值 = 右**，且 `left_edge ≤ center ≤ right_edge`。`direction` 保留（不確定時仍為 2）。頁面同時接受 4 bytes（無扇形，只顯示箭頭）與 7 bytes；5/6 bytes、角度超出 ±90 或邊界順序錯誤視為封包錯誤。
   - Status（notify + read）`de38e7d1-3c2c-41b1-b1a7-10cb9877633f`：`uptime_s u16 LE, state u8 (0=idle,1=listening,2=cooldown), fw_flags u8`，每 2 s
 - 畫面：頂部連線狀態（未連線 / 已連線·等待叫名 / 冷卻中 / 斷線），中間大字方向箭頭 + 「左側聽到『小明』」+ 信心與序號，按鈕「連線」與「模擬 左/右/不確定」，下方最近 20 筆事件紀錄。
+- 方向扇形：兩麥無法分辨前後，扇形畫兩次——前方實心、以左右軸鏡射到後方（θ → 180° − θ）畫虛線淡色；文字顯示「右前或右後 40°（範圍 20°～60°）」。不確定時扇形改警示色。
 - 行為：收到 Event → `navigator.vibrate` 一次並更新畫面；相同 `seq` 重複收到不重複震動。超過 5 s 沒收到 Status → 顯示「斷線」（不論 GATT 是否仍連著）。GATT 斷線時顯示斷線並可按鈕重連。
 - 測試：`payload.js` 用與韌體 `tests/test_ble_payload.c` 相同的測資（`{7,1,83,2}` → 右、83%、#7、無角度；`{3,0,90,2,0xE2,0xD3,0xF4}` → 左、角度 −30°、扇形 −45°…−12°；角度位元組 `0x80` → 角度不明；`{0x34,0x12,1,0}` → uptime 0x1234、listening）；非法長度 / 方向值回傳錯誤。UI 以模擬按鈕手測；真 BLE 直接連板子，用 user button 假事件端到端測（左/右/不確定、斷線重連、心跳中斷）。
 - 開啟方式：Web Bluetooth 需 secure context。PC 執行 `python -m http.server 8000`（於 `app/web/`），手機 USB 連線後 `adb reverse tcp:8000 tcp:8000`，手機 Chrome 開 `http://localhost:8000`。不公開部署。
