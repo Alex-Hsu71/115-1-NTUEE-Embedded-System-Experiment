@@ -187,6 +187,8 @@ MP34DT01 x2 ──PDM──> DFSDM1 (2 ch, 48 kHz) ──DMA circular, ping-pong
 4. 用自訂關鍵字重新訓練後，輸出類別數與量化參數（各層 bias/out shift）會變，`ds_cnn.h` 一起更新即可，流程不變。
 5. 驗證特徵一致：在 PC 上用同一段 wav 跑原 repo 的 MFCC 與板上 MFCC，比對 49×10 int8 是否一致（允許 ±1）。
 
+**實作狀態（2026-11-19）**：已接入原 repo 預訓練 DS-CNN（12 類，暫以 `yes` 代替名字，`KWD_TARGET_CLASS 2`）。未用 C++ 包裝，改把 `run_nn` 移植成 C（`App/Src/kwd_dscnn.c`），權重與 avepool 放 `App/Model/ds_cnn/`；板上附的 CMSIS-NN 即舊版 q7 kernel，免另鎖版本。主機測試 `test_kwd_dscnn`：C 版與原 C++ 版輸出逐位元組相同；原 repo 範例錄音經本流程 MFCC（與參考實作差 0）+ C 版 → `right` 99%，與參考流程一致。CMake `-DKWD_MODEL=stub` 可切回 stub。板上推論時間待量測。
+
 備案：若隊友改走 TFLM / X-CUBE-AI（如 MLPerf Tiny 的 DS-CNN），介面同樣是 int8 49×10 輸入，只是 runtime 另有數十 KB Flash 與固定 RAM 開銷；預算報告另列「runtime 開銷預留」一行。
 
 ## 6. 專案位置與結構

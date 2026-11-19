@@ -66,3 +66,19 @@ target_include_directories(test_mfcc PRIVATE ref)
 target_compile_definitions(test_mfcc PRIVATE __PROGRAM_START=__host_program_start_unused)
 target_link_libraries(test_mfcc PRIVATE app_host)
 add_test(NAME test_mfcc COMMAND test_mfcc)
+
+# CMSIS-NN (legacy q7 kernels) for the DS-CNN keyword model, generic C path.
+set(NN ${FW}/Drivers/CMSIS/NN/Source)
+file(GLOB NN_SRC ${NN}/*/*.c)
+add_library(cmsisnn_host STATIC ${NN_SRC} ${FW}/App/Model/ds_cnn/arm_avepool_q7_HWC_nonsquare.c)
+target_include_directories(cmsisnn_host PUBLIC ${FW}/Drivers/CMSIS/NN/Include ${FW}/App/Model/ds_cnn)
+target_link_libraries(cmsisnn_host PUBLIC cmsisdsp_host)
+target_compile_options(cmsisnn_host PRIVATE -w)
+
+# DS-CNN C port vs the original ML-KWS C++ network and MFCC.
+add_executable(test_kwd_dscnn test_kwd_dscnn.cpp ${FW}/App/Src/kwd_dscnn.c
+  ref/mlkws_mfcc.cpp ref/mlkws/ds_cnn.cpp ref/mlkws/nn.cpp)
+target_include_directories(test_kwd_dscnn PRIVATE ref ref/mlkws)
+target_compile_definitions(test_kwd_dscnn PRIVATE __PROGRAM_START=__host_program_start_unused)
+target_link_libraries(test_kwd_dscnn PRIVATE cmsisnn_host app_host)
+add_test(NAME test_kwd_dscnn COMMAND test_kwd_dscnn)

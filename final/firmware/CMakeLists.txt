@@ -55,7 +55,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/decim.c
     App/Src/mfcc.c
     App/Src/features.c
-    App/Src/kwd_stub.c
     App/Src/fusion.c
     App/Src/uart_cmd.c
     App/Src/ble_payload.c
@@ -70,6 +69,38 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm.c
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm_ex.c
 )
+
+# Keyword detector: the DS-CNN model (default) or the resource-budget stub.
+set(KWD_MODEL "dscnn" CACHE STRING "Keyword detector: dscnn or stub")
+set_property(CACHE KWD_MODEL PROPERTY STRINGS dscnn stub)
+if(KWD_MODEL STREQUAL "stub")
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/Src/kwd_stub.c)
+elseif(KWD_MODEL STREQUAL "dscnn")
+    # Legacy CMSIS-NN q7 kernels used by the DS-CNN.
+    set(NN_DIR Drivers/CMSIS/NN/Source)
+    set(CMSIS_NN_SRC
+        ${NN_DIR}/ConvolutionFunctions/arm_convolve_HWC_q7_basic_nonsquare.c
+        ${NN_DIR}/ConvolutionFunctions/arm_depthwise_separable_conv_HWC_q7_nonsquare.c
+        ${NN_DIR}/ConvolutionFunctions/arm_convolve_1x1_HWC_q7_fast_nonsquare.c
+        ${NN_DIR}/ConvolutionFunctions/arm_nn_mat_mult_kernel_q7_q15.c
+        ${NN_DIR}/ConvolutionFunctions/arm_nn_mat_mult_kernel_q7_q15_reordered.c
+        ${NN_DIR}/ActivationFunctions/arm_relu_q7.c
+        ${NN_DIR}/FullyConnectedFunctions/arm_fully_connected_q7.c
+        ${NN_DIR}/SoftmaxFunctions/arm_softmax_q7.c
+        ${NN_DIR}/NNSupportFunctions/arm_q7_to_q15_no_shift.c
+        ${NN_DIR}/NNSupportFunctions/arm_q7_to_q15_reordered_no_shift.c)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+        App/Src/kwd_dscnn.c
+        App/Model/ds_cnn/arm_avepool_q7_HWC_nonsquare.c
+        ${CMSIS_NN_SRC})
+    target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App/Model/ds_cnn)
+    # The __SIMD32 pointer casts in these kernels break strict aliasing.
+    set_source_files_properties(${CMSIS_NN_SRC} App/Model/ds_cnn/arm_avepool_q7_HWC_nonsquare.c
+        PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing")
+else()
+    message(FATAL_ERROR "KWD_MODEL must be dscnn or stub")
+endif()
+message(STATUS "KWD_MODEL = ${KWD_MODEL}")
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
