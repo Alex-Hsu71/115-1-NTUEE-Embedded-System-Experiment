@@ -26,7 +26,7 @@ Final project（見 `final/Final-proposal.pptx`）要做「聽到名字 → 判�
 
 **非目標**
 - 訓練或選擇 KWD 模型。
-- 手機 app（BLE 端以 nRF Connect 之類的通用工具驗證即可）。
+- 手機 app 本身（同樣由本人負責，但另開一份設計；本文件只**定死 BLE 介面規格**（5.3 ble），韌體端先用 nRF Connect 驗證）。
 - 前/後方向判別（兩麥克風本質上前後對稱；只輸出 左 / 右 / 不確定）。
 - 相容 B-L475E-IOT01A。
 - 低功耗最佳化。
@@ -85,9 +85,10 @@ MP34DT01 x2 ──PDM──> DFSDM1 (2 ch, 48 kHz) ──DMA circular, ping-pong
 | GCC-PHAT FFT | 1024 點 real FFT | 960 樣本 zero-pad；只需 ±4 lag，循環相關的 wrap 不影響 |
 | sub-sample 內插 | 拋物線內插 | 最便宜；survey 中比較其他作法 |
 | 降採樣 | arm_fir_decimate_f32，÷3，約 48 taps | 截止約 7 kHz |
-| MFCC | 40 ms 窗（640）、20 ms hop、40 mel、10 係數、49 frames（1 s） | 對齊常見 DS-CNN KWS 設定；隊友模型定案後改巨集 |
+| MFCC | 40 ms 窗（640，FFT 補到 1024）、20 ms hop、10 係數、49 frames（1 s）、輸出 q7（MFCC_DEC_BITS = 1） | 與 ARM ML-KWS-for-MCU 的 DS-CNN 部署設定逐項一致（見 5.8） |
 | KWD 推論週期 P* | 40 ms | |
-| KWD stub arena 大小* | 64 KB | 執行期可調，上限為預留區大小 |
+| KWD stub arena 大小* | 20 KB | ≈ DS-CNN scratch 18 304 B + 輸入 490 B + 輸出；執行期可調，上限為預留區大小 |
+| KWD stub 假權重（Flash） | 40 KB | ≈ DS-CNN-S 權重量級；編譯期巨集，推論時實際讀取以免被 linker 丟掉 |
 | KWD stub CPU 時間* | 10 ms | 執行期可調 |
 | 假事件模式* | button / 每 T 秒 / 關 | |
 | DOA 彙整窗 | 命中前 1.0 s | 對應兩字名字長度 |
@@ -102,19 +103,23 @@ MP34DT01 x2 ──PDM──> DFSDM1 (2 ch, 48 kHz) ──DMA circular, ping-pong
   - 信心：峰值 / 次峰（或 / 平均）比。
   - 每框寫入 DOA ring：{timestamp, tdoa_us, confidence, energy, valid}。
   - 開機自測：注入已知延遲（例如 +1.5、−2.0 樣本）的合成訊號，檢查估計誤差（仿 HW7 的 known-signal self test）。
-- **features**：FIR 降採樣 + MFCC。CMSIS-DSP 1.10 以後有 `arm_mfcc_f32`；若專案內的 CMSIS-DSP 版本太舊，由實作者決定升級 CMSIS-DSP 或自己用 rfft + mel 濾波器組 + DCT 實作。
+- **features**：FIR 降採樣 + MFCC。**MFCC 必須與模型訓練時的前處理逐位對齊**，因此移植 ML-KWS-for-MCU `Deployment/Source/MFCC/mfcc.cpp` 的演算法成 C（float 運算：sample/32768、0.5−0.5cos 窗、1024 點 FFT、功率譜、mel 濾波器組、log、DCT（sqrt(2/N) 正規化），最後 ×2^MFCC_DEC_BITS、四捨五入、截到 int8），**不用** `arm_mfcc_f32`（細節不同，特徵會對不上）。feature ring 存 int8 49×10，新 hop 進來時 memmove 一格（同原 repo 的 `extract_features`）。
 - **kwd（stub，與真模型同一介面）**
   ```c
   int  kwd_init(uint8_t *arena, size_t arena_bytes);
-  int  kwd_run(const float *features, int n_frames, int n_coeffs, float *scores, int n_classes);
+  int  kwd_run(const int8_t *features /* 49x10 q7 */, int n_frames, int n_coeffs,
+               int8_t *scores /* softmax q7 */, int n_classes);
   ```
+  類別數 `n_classes` 由模型決定（原 repo 12 類；隊友改訓練「小明」後可能是 silence / unknown / 小明 等少數幾類），流程不寫死。
   stub 行為：
   - arena 放在 linker script 新增的 `.kwd_arena` 區（SRAM3），大小 = `KWD_ARENA_MAX`；每次 `kwd_run` 對前 `arena_bytes` 做讀寫（例如以 features 為種子做 checksum 寫入），確保不會被最佳化、且真的觸碰到記憶體。
   - 以 DWT cycle counter busy-loop 到設定的 CPU 時間（busy-loop 中做實際的 MAC 運算並把結果寫回 arena，避免被最佳化）。
   - 依假事件模式輸出分數：button 按下後或每 T 秒，連續幾次輸出高分，其餘低分。
   - 換真模型時只換 `kwd.c`，介面不變。
-- **event_fusion**：分數平滑（連續 N 次超過門檻）→ 命中 → 彙整 DOA ring → 結果 {LEFT, RIGHT, UNCERTAIN}。判定：有效框數不足或左右票數接近 → UNCERTAIN。正負號與左右的對應用實測校正。
-- **ble**：BlueNRG-MS（X-CUBE-BLE1 或板子範例中的 middleware），廣播名稱 `NameAlert`，自訂 service 一個 notify characteristic。payload（4 bytes）：`seq(u8), direction(u8: 0=L,1=R,2=U), confidence(u8 0–100), keyword_id(u8)`。另外保留一個 status characteristic（連線/心跳）可選。
+- **event_fusion**：分數平滑（沿用原 repo `average_predictions` 的作法：最近 `sliding_window_len` 次推論結果取平均，top class 為目標名字且平均分數超過門檻）→ 命中 → 彙整 DOA ring → 結果 {LEFT, RIGHT, UNCERTAIN}。判定：有效框數不足或左右票數接近 → UNCERTAIN。正負號與左右的對應用實測校正。
+- **ble**（介面規格，手機 app 依此實作，之後變更要同步改 app）：BlueNRG-MS（X-CUBE-BLE1 或板子範例中的 middleware），廣播名稱 `NameAlert`，一個自訂 128-bit service（UUID 由實作者產生後寫進 `ble_app.h` 與本文件），兩個 characteristic：
+  - **Event**（notify）：4 bytes `seq(u8), direction(u8: 0=L,1=R,2=U), confidence(u8 0–100), keyword_id(u8)`。
+  - **Status**（notify + read，**必做**）：每 2 s 一次心跳，4 bytes `uptime_s(u16 LE), state(u8: 0=idle 1=listening 2=cooldown), fw_flags(u8)`。手機用心跳是否中斷判斷「斷線」與「等待叫名」，對應 proposal 展示條件。
 - **monitor**：見 5.5。
 - **uart_cmd**：簡單文字指令，例如 `arena 98304`、`cpu 15000`、`period 40`、`fake button|timer 5|off`、`report`。
 
@@ -159,6 +164,25 @@ MP34DT01 x2 ──PDM──> DFSDM1 (2 ch, 48 kHz) ──DMA circular, ping-pong
 - 各作法的 RAM / Flash / CPU 估算，以及本專案實測數字。
 - 給隊友的 KWD 模型預算（5.5 的結果）。
 
+### 5.8 KWS 模型整合方式（隊友的模型如何塞進這個流程）
+
+前提（**我的推定，待隊友確認**）：proposal 所說「GitHub 上適用 STM32 的開源關鍵詞模型」是 **ARM-software/ML-KWS-for-MCU** 的 DS-CNN。
+
+該 repo 的部署事實（讀自原始碼）：
+- 前處理：16 kHz、40 ms 窗 / 20 ms hop、10 MFCC、49 frames → 490 個 int8 輸入（MFCC_DEC_BITS = 1）。→ 本流程的 16 kHz 分支與 features 模組完全照此設計。
+- 推論：C++ `DS_CNN::run_nn(q7_t *in, q7_t *out)`，用舊版 CMSIS-NN q7 kernel，scratch buffer 18 304 B，輸出接 `arm_softmax_q7`；權重以 C 陣列編進 Flash。
+- 原示範板 DISCO_F746NG / NUCLEO_F411RE，用 mbed-cli；`kws.h` 依賴 `mbed.h`。
+- 依 ARM 論文 "Hello Edge"（2017）DS-CNN-S 權重約 38.6 KB、約 5.4 M ops；M/L 版本約 190 KB / 500 KB（**數字待 survey 時對照原文**）。L4S5 的 Flash/RAM 對 S、M 都放得下，L 版 RAM/CPU 需實測。
+
+整合步驟（交給隊友的 checklist，也是 survey 的一節）：
+1. 只取 `Source/NN/DS_CNN/`（`ds_cnn.cpp/.h`、權重標頭）與 `Source/NN/nn.h`；**不取** `kws.cpp`（mbed 依賴），其邏輯已由本流程的 features + event_fusion 取代。
+2. CMake 開啟 C++（`enable_language(CXX)`），用一層 `extern "C"` 包出上面的 `kwd_init / kwd_run`，取代 stub 的 `kwd.c`。scratch buffer 指到 `.kwd_arena`。
+3. 舊版 CMSIS-NN q7 函式（如 `arm_convolve_HWC_q7_*`、`arm_depthwise_separable_conv_HWC_q7_nonsquare`）在新版 CMSIS-NN 已移除；**需鎖定該 repo 使用的 CMSIS_5 版本**的 NN 原始碼一起編譯（風險項，實作時先驗證能編過）。
+4. 用自訂關鍵字重新訓練後，輸出類別數與量化參數（各層 bias/out shift）會變，`ds_cnn.h` 一起更新即可，流程不變。
+5. 驗證特徵一致：在 PC 上用同一段 wav 跑原 repo 的 MFCC 與板上 MFCC，比對 49×10 int8 是否一致（允許 ±1）。
+
+備案：若隊友改走 TFLM / X-CUBE-AI（如 MLPerf Tiny 的 DS-CNN），介面同樣是 int8 49×10 輸入，只是 runtime 另有數十 KB Flash 與固定 RAM 開銷；預算報告另列「runtime 開銷預留」一行。
+
 ## 6. 專案位置與結構
 
 `final/firmware/`（CubeMX + CMake，比照 HW7）：
@@ -167,7 +191,14 @@ App/Inc, App/Src: app_config.h, audio_capture, doa, features, kwd (stub), event_
 tools/: map_report.py（靜態統計）、log_parse.py（可選，整理 UART 報告）
 ```
 
-## 7. 留給實作者決定的部分
+## 7. 時程（進度報告在 3 週後，約 2026-12-10）
+
+優先順序依「隊友最需要的東西先給」：
+- **第 1 週**：L4S5 CubeMX 專案、DFSDM 雙麥收音、UART 監控、GCC-PHAT + 自測、左右實測。→ 能展示方向估計。
+- **第 2 週**：降採樣 + MFCC（對齊 ML-KWS）、KWD stub、事件融合、BLE（Event + Status）；跑 CPU sweep。→ **交給隊友第一版模型預算**。
+- **第 3 週**：survey 文件（DOA 比較 + 實測數字 + 5.8 整合 checklist）、手機 app 最小版（另一份設計）、進度報告整理。
+
+## 8. 留給實作者決定的部分
 
 - L4S5 的麥克風、BLE 腳位與 BSP / middleware 來源（以 UM2708 與 ST 官方範例為準）。
 - DFSDM 濾波器階數（sinc3/sinc4）、積分器設定、增益。
