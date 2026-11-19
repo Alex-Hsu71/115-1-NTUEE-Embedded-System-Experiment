@@ -58,6 +58,15 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/kwd_stub.c
     App/Src/fusion.c
     App/Src/uart_cmd.c
+    App/Src/ble_payload.c
+    App/Src/ble_app.c
+    App/BLE/bnrg_hci.c
+    App/BLE/ble_core/bluenrg_gap_aci.c
+    App/BLE/ble_core/bluenrg_gatt_aci.c
+    App/BLE/ble_core/bluenrg_hal_aci.c
+    App/BLE/ble_core/osal.c
+    Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_spi.c
+    Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_spi_ex.c
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm.c
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm_ex.c
 )
@@ -66,6 +75,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined include paths
     App/Inc
+    App/BLE
+    App/BLE/ble_core
+    App/BLE/shim
     Drivers/CMSIS/DSP/Include
     Drivers/CMSIS/NN/Include
 )
@@ -74,13 +86,14 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined symbols
     ARM_MATH_CM4
+    BLUENRG_MS=1
 )
 
 # Remove wrong libob.a library dependency when using cpp files
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 
 # HAL modules driven by App code (not enabled in CubeMX, so regeneration keeps them)
-target_compile_definitions(stm32cubemx INTERFACE HAL_DFSDM_MODULE_ENABLED)
+target_compile_definitions(stm32cubemx INTERFACE HAL_DFSDM_MODULE_ENABLED HAL_SPI_MODULE_ENABLED)
 
 # Add linked libraries
 target_link_libraries(${CMAKE_PROJECT_NAME}

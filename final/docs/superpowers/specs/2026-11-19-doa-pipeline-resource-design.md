@@ -117,7 +117,11 @@ MP34DT01 x2 ──PDM──> DFSDM1 (2 ch, 48 kHz) ──DMA circular, ping-pong
   - 依假事件模式輸出分數：button 按下後或每 T 秒，連續幾次輸出高分，其餘低分。
   - 換真模型時只換 `kwd.c`，介面不變。
 - **event_fusion**：分數平滑（沿用原 repo `average_predictions` 的作法：最近 `sliding_window_len` 次推論結果取平均，top class 為目標名字且平均分數超過門檻）→ 命中 → 彙整 DOA ring → 結果 {LEFT, RIGHT, UNCERTAIN}。判定：有效框數不足或左右票數接近 → UNCERTAIN。正負號與左右的對應用實測校正。
-- **ble**（介面規格，手機 app 依此實作，之後變更要同步改 app）：BlueNRG-MS（X-CUBE-BLE1 或板子範例中的 middleware），廣播名稱 `NameAlert`，一個自訂 128-bit service（UUID 由實作者產生後寫進 `ble_app.h` 與本文件），兩個 characteristic：
+- **ble**（介面規格，手機 app 依此實作，之後變更要同步改 app）：BlueNRG-MS（X-CUBE-BLE1 或板子範例中的 middleware），廣播名稱 `NameAlert`，一個自訂 128-bit service，兩個 characteristic（UUID 已定，與 `App/Inc/ble_app.h` 一致）：
+  - Service `f2269328-c07c-4116-9918-222d1069d3ba`
+  - Event `dba22a1d-d8db-48b8-afc5-974ffe7f5dc5`
+  - Status `de38e7d1-3c2c-41b1-b1a7-10cb9877633f`
+
   - **Event**（notify）：4 bytes `seq(u8), direction(u8: 0=L,1=R,2=U), confidence(u8 0–100), keyword_id(u8)`。
   - **Status**（notify + read，**必做**）：每 2 s 一次心跳，4 bytes `uptime_s(u16 LE), state(u8: 0=idle 1=listening 2=cooldown), fw_flags(u8)`。手機用心跳是否中斷判斷「斷線」與「等待叫名」，對應 proposal 展示條件。
 - **monitor**：見 5.5。

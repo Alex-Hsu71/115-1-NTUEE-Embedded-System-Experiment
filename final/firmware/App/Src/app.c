@@ -12,6 +12,8 @@
 
 #include "app_config.h"
 #include "audio_capture.h"
+#include "ble_app.h"
+#include "ble_payload.h"
 #include "decim.h"
 #include "doa.h"
 #include "doa_synth.h"
@@ -66,9 +68,14 @@ static volatile uint32_t    cfg_fake_timer_s = 5;
 #endif
 static uint8_t kwd_arena[KWD_ARENA_ALLOC] __attribute__((section(".kwd_arena"), aligned(16)));
 
-/* Keyword events from KwdTask to the consumer (BLE in Task 7). */
+/* Keyword events from KwdTask to BleTask. */
 static osMessageQueueId_t event_queue;
 static volatile uint32_t events_total;
+static osThreadId_t ble_task;
+static volatile int ble_init_rc = 1;        /* 1 = not yet initialised */
+static volatile uint32_t ble_drop;          /* events not delivered (no phone) */
+static volatile uint32_t last_event_tick;
+#define FLAG_BLE_IRQ 0x1u
 
 /* USART1 line reception (interrupt driven, one byte at a time). */
 static uint8_t rx_byte;
@@ -101,6 +108,7 @@ static volatile uint32_t button_t_ms;
 static void MonitorTask(void *arg);
 static void AudioTask(void *arg);
 static void KwdTask(void *arg);
+static void BleTask(void *arg);
 
 void uart_printf(const char *fmt, ...)
 {
@@ -161,6 +169,10 @@ static void on_audio_block(const int32_t *left, const int32_t *right, uint32_t b
 void HAL_GPIO_EXTI_Callback(uint16_t pin)
 {
   static uint32_t last_tick;
+  if (pin == GPIO_PIN_6) {                   /* SPBTLE-RF IRQ (PE6) */
+    if (ble_task) osThreadFlagsSet(ble_task, FLAG_BLE_IRQ);
+    return;
+  }
   if (pin != BUTTON_EXTI13_Pin) return;
   uint32_t now = HAL_GetTick();
   if (now - last_tick < 250u) return;     /* debounce */
@@ -220,6 +232,9 @@ void app_start(void)
   monitor_task = osThreadNew(MonitorTask, NULL, &monitor_attr);
   audio_task = (TaskHandle_t)osThreadNew(AudioTask, NULL, &audio_attr);
   kwd_task = osThreadNew(KwdTask, NULL, &kwd_attr);
+  static const osThreadAttr_t ble_attr = {
+    .name = "Ble", .stack_size = 2048, .priority = osPriorityNormal };
+  ble_task = osThreadNew(BleTask, NULL, &ble_attr);
 
   HAL_NVIC_SetPriority(USART1_IRQn, 6, 0);
   HAL_NVIC_EnableIRQ(USART1_IRQn);
@@ -482,6 +497,38 @@ static const char *dir_name(direction_t d)
   return d == DIR_LEFT ? "L" : d == DIR_RIGHT ? "R" : "U";
 }
 
+/* ---- BleTask ----------------------------------------------------------- */
+static void BleTask(void *arg)
+{
+  (void)arg;
+  osDelay(200);                       /* let the audio path start first */
+  ble_init_rc = ble_app_init();
+  uart_printf("#BLE init rc=%d %s\r\n", ble_init_rc, ble_init_rc == 0 ? "advertising NameAlert" : "FAILED");
+
+  uint32_t next_status = osKernelGetTickCount();
+  for (;;) {
+    osThreadFlagsWait(FLAG_BLE_IRQ, osFlagsWaitAny, 20);
+    if (ble_init_rc == 0) ble_app_process();
+
+    kw_event_t ev;
+    while (osMessageQueueGet(event_queue, &ev, NULL, 0) == osOK) {
+      last_event_tick = osKernelGetTickCount();
+      int sent = (ble_init_rc == 0) && ble_app_send_event(&ev) == 0;
+      if (!sent) ble_drop++;
+      uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u ble=%s\r\n", ev.seq, dir_name(ev.dir),
+                  ev.confidence, ev.keyword_id, sent ? "sent" : "dropped");
+    }
+
+    uint32_t now = osKernelGetTickCount();
+    if (ble_init_rc == 0 && (int32_t)(now - next_status) >= 0) {
+      next_status = now + BLE_STATUS_PERIOD_MS;
+      uint8_t state = (now - last_event_tick < COOLDOWN_MS && events_total) ? BLE_STATE_COOLDOWN
+                                                                             : BLE_STATE_LISTENING;
+      ble_app_send_status((uint16_t)(now / 1000u), state);
+    }
+  }
+}
+
 /* ---- MonitorTask ------------------------------------------------------- */
 static void MonitorTask(void *arg)
 {
@@ -512,10 +559,6 @@ static void MonitorTask(void *arg)
     last_idle = idle;
     last_total = total;
 
-    kw_event_t ev;
-    while (osMessageQueueGet(event_queue, &ev, NULL, 0) == osOK)
-      uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u\r\n", ev.seq, dir_name(ev.dir),
-                  ev.confidence, ev.keyword_id);
 
     if (button_presses != marks_seen) {
       marks_seen = button_presses;
@@ -607,10 +650,14 @@ static void MonitorTask(void *arg)
                 (unsigned long)valid,
                 fmt1(td, sizeof td, last.tdoa_us),
                 fmt1(cf, sizeof cf, last.confidence));
-    uart_printf("#MEM heap_min=%u mon_hwm=%lu audio_hwm=%lu kwd_hwm=%lu\r\n",
+    uart_printf("#MEM heap_min=%u mon_hwm=%lu audio_hwm=%lu kwd_hwm=%lu ble_hwm=%lu "
+                "ble=%s ble_drop=%lu\r\n",
                 (unsigned)xPortGetMinimumEverFreeHeapSize(),
                 (unsigned long)(uxTaskGetStackHighWaterMark(monitor_task) * sizeof(StackType_t)),
                 (unsigned long)(uxTaskGetStackHighWaterMark(audio_task) * sizeof(StackType_t)),
-                (unsigned long)(uxTaskGetStackHighWaterMark(kwd_task) * sizeof(StackType_t)));
+                (unsigned long)(uxTaskGetStackHighWaterMark(kwd_task) * sizeof(StackType_t)),
+                (unsigned long)(uxTaskGetStackHighWaterMark(ble_task) * sizeof(StackType_t)),
+                ble_init_rc ? "err" : (ble_app_is_connected() ? "connected" : "advertising"),
+                (unsigned long)ble_drop);
   }
 }
