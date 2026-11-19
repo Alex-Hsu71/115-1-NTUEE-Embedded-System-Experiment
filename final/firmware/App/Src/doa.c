@@ -39,6 +39,7 @@ static float buf_r[DOA_FFT_LEN];
 static float spec_l[DOA_FFT_LEN];
 static float spec_r[DOA_FFT_LEN];
 static float hann[AUDIO_BLOCK_SAMPLES];
+static float hann_energy;   /* sum of hann^2 */
 static float noise_floor_db;
 static int   have_floor;
 
@@ -47,6 +48,8 @@ void doa_init(void)
   arm_rfft_fast_init_f32(&fft, DOA_FFT_LEN);
   for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++)
     hann[i] = 0.5f - 0.5f * cosf(6.28318530718f * (float)i / (float)(AUDIO_BLOCK_SAMPLES - 1));
+  hann_energy = 0.0f;
+  for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++) hann_energy += hann[i] * hann[i];
   have_floor = 0;
   noise_floor_db = 0.0f;
 }
@@ -87,11 +90,6 @@ static float gcc_at(const float *r, int lag)
 void doa_process(const float *left, const float *right, uint32_t t_ms, doa_frame_t *out)
 {
   /* energy */
-  float acc = 0.0f;
-  for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++)
-    acc += left[i] * left[i] + right[i] * right[i];
-  float energy_db = 10.0f * log10f(acc / (2.0f * AUDIO_BLOCK_SAMPLES) + 1e-20f);
-
   /* GCC-PHAT */
   memset(buf_l, 0, sizeof buf_l);
   memset(buf_r, 0, sizeof buf_r);
@@ -101,6 +99,16 @@ void doa_process(const float *left, const float *right, uint32_t t_ms, doa_frame
   }
   arm_rfft_fast_f32(&fft, buf_l, spec_l, 0);
   arm_rfft_fast_f32(&fft, buf_r, spec_r, 0);
+
+  /* In-band (DOA_BAND_*) energy: low-frequency rumble on this board is
+   * 20-30 dB above the speech band and would otherwise mask speech onsets.
+   * Scaled to the mean square of the (windowed) in-band signal. */
+  float acc = 0.0f;
+  for (unsigned k = BIN_LO; k <= BIN_HI; k++)
+    acc += spec_l[2 * k] * spec_l[2 * k] + spec_l[2 * k + 1] * spec_l[2 * k + 1]
+         + spec_r[2 * k] * spec_r[2 * k] + spec_r[2 * k + 1] * spec_r[2 * k + 1];
+  float energy_db = 10.0f * log10f(acc / (hann_energy * DOA_FFT_LEN) + 1e-20f);
+
   phat_cross_spectrum();
   arm_rfft_fast_f32(&fft, spec_l, buf_l, 1);   /* buf_l = GCC r[tau] */
   const float *r = buf_l;

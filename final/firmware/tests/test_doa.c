@@ -86,6 +86,35 @@ static void test_doa_energy_gate(void)
   CHECK(f.valid == 0);
 }
 
+/* Strong low-frequency rumble (measured on the board: 20-30 dB above the
+ * speech band) must not mask speech onsets: the gate uses in-band energy. */
+static void add_hum(float *x, float amp)
+{
+  for (unsigned i = 0; i < N; i++)
+    x[i] += amp * sinf(6.28318530718f * 80.0f * (float)i / AUDIO_FS_HZ_ACTUAL);
+}
+
+static void test_doa_energy_gate_ignores_rumble(void)
+{
+  TEST_BEGIN("energy_gate_ignores_rumble");
+  doa_init();
+  doa_frame_t f;
+  for (int i = 0; i < 20; i++) {
+    doa_synth(L, N, 0.0f, 1e-4f, 1u);
+    doa_synth(R, N, 2.0f, 1e-4f, 1u);
+    add_hum(L, 0.2f);
+    add_hum(R, 0.2f);
+    doa_process(L, R, 0, &f);
+  }
+  doa_synth(L, N, 0.0f, 0.02f, 1u);
+  doa_synth(R, N, 2.0f, 0.02f, 1u);
+  add_hum(L, 0.2f);
+  add_hum(R, 0.2f);
+  doa_process(L, R, 0, &f);
+  CHECK(f.valid == 1);
+  CHECK_NEAR(f.tdoa_us, 41.67f, 5.0f);
+}
+
 static void test_doa_incoherent_low_conf(void)
 {
   TEST_BEGIN("incoherent_low_conf");
@@ -119,6 +148,7 @@ int main(void)
   test_doa_zero_delay();
   test_doa_silence_no_nan();
   test_doa_energy_gate();
+  test_doa_energy_gate_ignores_rumble();
   test_doa_incoherent_low_conf();
   test_doa_clipped_signal_sign();
   TEST_MAIN_END();
