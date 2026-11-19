@@ -25,6 +25,7 @@ NO_FLASH_IMAGE = {".bss", "._user_heap_stack", ".kwd_arena"}
 
 GROUP_RULES = [
     ("CMSIS-DSP", ("libarm_cortexM4lf_math", "CMSIS/DSP")),
+    ("CMSIS-NN", ("CMSIS/NN/", "App/Model/")),
     ("BLE stack", ("App/BLE/",)),
     ("FreeRTOS", ("FreeRTOS",)),
     ("HAL", ("STM32L4xx_HAL_Driver",)),

@@ -10,6 +10,18 @@
 - Flash：已用 178.7 KB / 2048 KB，其中 40 KB 是 stub 的假權重（換真模型時會拿掉）→ 真模型權重可用約 1.8 MB（保留餘裕）。
 - 推論時間：以「CPU ≤ 90%，且 30 s 內無漏框 / 漏 hop / 跳過推論」為準（留 10% 給 BLE 與監控 task）。數字是**牆鐘時間**（包含被 Audio task 搶占的時間），與在板上量真模型 `kwd_us` 的方式相同。
 
+## 接上 DS-CNN 後（2026-11-19，`KWD_MODEL=dscnn`，目前預設）
+
+| 項目 | 用量 | 剩餘 | 備註 |
+|---|---:|---:|---|
+| Flash | 168.8 KB / 2048 KB | 1879 KB | DS-CNN 權重 22.7 KB + 程式 1.3 KB、CMSIS-NN kernel 5.8 KB；比 stub 少 10 KB（假權重 40 KB 拿掉） |
+| SRAM1/2 靜態 | 147.6 KB / 256 KB | 108.4 KB | 比 stub 多 0.6 KB（fusion 扇形排序暫存） |
+| FreeRTOS heap（64 KB） | 最低剩 33.7 KB | — | hop 佇列 4 → 12 格多用約 10 KB |
+| SRAM3 arena | 48 KB 配置 / 384 KB | 336 KB | 實用 18.3 KB 暫存 + 22.7 KB 權重複本（約 41 KB） |
+| Task stack 用量（配置） | Monitor 0.9 / 2 KB、Audio 1.0 / 4 KB、Kwd 0.7 / 4 KB、Ble 0.6 / 2 KB | — | 板上 high-water mark |
+
+推論：112 ms / 次（conv1 13.7、depthwise 25.6、pointwise 70.7、pool+fc 1.7 ms，牆鐘時間含被 Audio 搶占），週期 200 ms，CPU 74%，`drop`/`dropped_hops`/`skip` 皆 0。
+
 ## 各階段耗時（板上 `#STAT`，平均/最大）
 
 | 階段 | 每次 | 週期 | 佔用 |

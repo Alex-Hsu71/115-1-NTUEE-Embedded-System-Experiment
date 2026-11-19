@@ -40,6 +40,12 @@ class MapReportTest(unittest.TestCase):
         self.assertEqual(g[("libc/libm/libgcc", "FLASH", "text")], 0x88)
         self.assertEqual(g[("startup", "FLASH", "text")], 0x1bc)
 
+    def test_cmsis_nn_group(self):
+        self.assertEqual(map_report.group_of(
+            "CMakeFiles/firmware.dir/Drivers/CMSIS/NN/Source/ConvolutionFunctions/arm_relu_q7.c.obj"), "CMSIS-NN")
+        self.assertEqual(map_report.group_of(
+            "CMakeFiles/firmware.dir/App/Model/ds_cnn/arm_avepool_q7_HWC_nonsquare.c.obj"), "CMSIS-NN")
+
     def test_notable_items(self):
         self.assertEqual(self.rep.notable["kwd_fake_weights"], 0x10000)
         self.assertEqual(self.rep.notable["CMSIS FFT tables"], 0x2000)
