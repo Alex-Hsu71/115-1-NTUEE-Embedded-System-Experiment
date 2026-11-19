@@ -130,6 +130,21 @@ void app_start(void)
 }
 
 /* ---- AudioTask --------------------------------------------------------- */
+/* Calibration diagnostics (off by default): per-channel level, raw xcorr at
+ * lags -5..5, and a one-shot 0.5 s raw stereo dump at t=5 s (tools/raw_analyze.py). */
+#ifndef DOA_DIAG
+#define DOA_DIAG 0
+#endif
+#if DOA_DIAG
+#include <math.h>
+static volatile float diag_xc[11], diag_el, diag_er;
+static volatile uint32_t diag_n;
+/* raw snapshot: 25 blocks (0.5 s) of both channels, captured once at t=5 s */
+#define SNAP_BLOCKS 25u
+static int32_t snap_l[SNAP_BLOCKS * AUDIO_BLOCK_SAMPLES] __attribute__((section(".kwd_arena")));
+static int32_t snap_r[SNAP_BLOCKS * AUDIO_BLOCK_SAMPLES] __attribute__((section(".kwd_arena")));
+static volatile uint32_t snap_filled;
+#endif
 static float left_f[AUDIO_BLOCK_SAMPLES];
 static float right_f[AUDIO_BLOCK_SAMPLES];
 
@@ -198,6 +213,28 @@ static void AudioTask(void *arg)
     doa_process(left_f, right_f, block * AUDIO_BLOCK_MS, &f);
     uint32_t c1 = perf_cycles();
 
+#if DOA_DIAG
+    if (block >= 250u && snap_filled < SNAP_BLOCKS) {
+      memcpy(&snap_l[snap_filled * AUDIO_BLOCK_SAMPLES], l, AUDIO_BLOCK_SAMPLES * sizeof(int32_t));
+      memcpy(&snap_r[snap_filled * AUDIO_BLOCK_SAMPLES], r, AUDIO_BLOCK_SAMPLES * sizeof(int32_t));
+      snap_filled++;
+    }
+    {
+      float sl = 0, sr = 0;
+      for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++) {
+        sl += left_f[i] * left_f[i];
+        sr += right_f[i] * right_f[i];
+      }
+      for (int lag = -5; lag <= 5; lag++) {
+        float acc = 0;
+        for (int i = 8; i < (int)AUDIO_BLOCK_SAMPLES - 8; i++) acc += left_f[i] * right_f[i + lag];
+        diag_xc[lag + 5] += acc / (sqrtf(sl * sr) + 1e-20f);
+      }
+      diag_el += sl;
+      diag_er += sr;
+      diag_n++;
+    }
+#endif
     doa_ring_push(&f);
     taskENTER_CRITICAL();
     stage_stat_add(&audio_stats.doa, c1 - c0);
@@ -252,6 +289,39 @@ static void MonitorTask(void *arg)
     audio_stats.valid_frames = 0;
     taskEXIT_CRITICAL();
 
+#if DOA_DIAG
+    {
+      float xc[11], el, er;
+      uint32_t dn;
+      taskENTER_CRITICAL();
+      for (int i = 0; i < 11; i++) { xc[i] = diag_xc[i]; diag_xc[i] = 0; }
+      el = diag_el; er = diag_er; dn = diag_n;
+      diag_el = diag_er = 0; diag_n = 0;
+      taskEXIT_CRITICAL();
+      if (dn) {
+        char line[200];
+        int k = snprintf(line, sizeof line, "#DIAG eL=%d eR=%d xc(-5..5)=",
+                         (int)(10.0f * log10f(el / (dn * AUDIO_BLOCK_SAMPLES) + 1e-20f)),
+                         (int)(10.0f * log10f(er / (dn * AUDIO_BLOCK_SAMPLES) + 1e-20f)));
+        for (int i = 0; i < 11; i++)
+          k += snprintf(line + k, sizeof line - k, "%d ", (int)(100.0f * xc[i] / dn));
+        uart_printf("%s\r\n", line);
+      }
+      static int dumped;
+      if (!dumped && snap_filled == SNAP_BLOCKS) {
+        dumped = 1;
+        uart_printf("#RAWBEGIN n=%lu fs=48077\r\n", (unsigned long)(SNAP_BLOCKS * AUDIO_BLOCK_SAMPLES));
+        for (uint32_t i = 0; i < SNAP_BLOCKS * AUDIO_BLOCK_SAMPLES; i += 8) {
+          char line[160];
+          int k = 0;
+          for (uint32_t j = i; j < i + 8; j++)
+            k += snprintf(line + k, sizeof line - k, "%ld,%ld ", (long)(snap_l[j] >> 8), (long)(snap_r[j] >> 8));
+          uart_printf("%s\r\n", line);
+        }
+        uart_printf("#RAWEND\r\n");
+      }
+    }
+#endif
     char td[16], cf[16];
     uart_printf("#STAT t=%lus drop=%lu doa_us=%lu/%lu valid=%lu tdoa=%s conf=%s "
                 "heap_min=%u mon_hwm=%lu audio_hwm=%lu\r\n",

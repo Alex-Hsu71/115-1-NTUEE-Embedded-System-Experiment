@@ -58,6 +58,6 @@
 /* ---- BLE / monitor ---------------------------------------------------- */
 #define BLE_STATUS_PERIOD_MS   2000u
 #define MONITOR_PERIOD_MS      1000u
-#define DOA_TRACE_VALID        1           /* print every valid DOA frame (calibration) */
+#define DOA_TRACE_VALID        0           /* 1: print every valid DOA frame (calibration) */
 
 #endif /* APP_CONFIG_H */
