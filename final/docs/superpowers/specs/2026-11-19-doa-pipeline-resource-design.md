@@ -124,7 +124,8 @@ MP34DT01 x2 ──PDM──> DFSDM1 (2 ch, 48 kHz) ──DMA circular, ping-pong
 
   - **Event**（notify）：7 bytes `seq(u8), direction(u8: 0=L,1=R,2=U), confidence(u8 0–100), keyword_id(u8), angle(i8), angle_left(i8), angle_right(i8)`。
     - 角度：度，以麥克風軸的垂直方向（broadside）為 0，負 = 左、正 = 右，範圍 −90…+90。兩顆麥克風分不出前後，每個角度同時代表它的前後鏡像，UI 以鏡像扇形顯示。`0x80`（−128）= 角度不明。
-    - 角度扇形（2026-11-19 新增）：融合窗內有效框的 tdoa 換成角度 `θ = −asin(τ / 47 µs)`（47 µs 為本板實測側向值），以能量加權取中位數為 `angle`、第 10 / 90 百分位為兩側邊界（扇形內含 80% 證據）。有效框 < `FUSION_MIN_FRAMES` 或扇形寬於 120° → 三個角度皆為 `0x80`。`direction` 與 `confidence` 意義不變。
+    - 角度扇形（2026-11-19 新增）：融合窗內有效框的 tdoa 換成角度 `θ = −asin(τ / 47 µs)`（47 µs 為本板實測側向值），以能量加權取中位數為 `angle`、第 10 / 90 百分位為兩側邊界（扇形內含 80% 證據）。有效框 < `FUSION_MIN_FRAMES` 或扇形寬於 120° → 三個角度皆為 `0x80`。
+    - `direction`（2026-11-19 起）：由扇形中心決定，≤ −10° 為 L、≥ +10° 為 R，介於其間（正前 / 正後）或角度不明為 U，與 `angle` 永不矛盾；`confidence` 仍是左右投票的一致度。
   - **Status**（notify + read，**必做**）：每 2 s 一次心跳，4 bytes `uptime_s(u16 LE), state(u8: 0=idle 1=listening 2=cooldown), fw_flags(u8)`。手機用心跳是否中斷判斷「斷線」與「等待叫名」，對應 proposal 展示條件。
 - **monitor**：見 5.5。
 - **uart_cmd**：簡單文字指令，例如 `arena 98304`、`cpu 15000`、`period 40`、`fake button|timer 5|off`、`report`。

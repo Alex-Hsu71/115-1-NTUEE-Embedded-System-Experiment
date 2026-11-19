@@ -120,9 +120,14 @@ int fusion_on_scores(const int8_t *scores, int n_classes, uint32_t t_ms,
   }
 
   ev->seq = next_seq++;
-  ev->dir = fusion_vote(window, m, &ev->confidence);
+  /* confidence: the side vote's agreement; direction: the cone centre, so the
+   * two never contradict (the vote ignores the +-DOA_SIDE_THRESH_US band). */
+  (void)fusion_vote(window, m, &ev->confidence);
   doa_cone_t cone;
-  fusion_cone(window, m, &cone);
+  if (!fusion_cone(window, m, &cone)) ev->dir = DIR_UNCERTAIN;
+  else if (cone.center_deg <= -FUSION_DIR_MIN_DEG) ev->dir = DIR_LEFT;
+  else if (cone.center_deg >= FUSION_DIR_MIN_DEG) ev->dir = DIR_RIGHT;
+  else ev->dir = DIR_UNCERTAIN;                   /* straight front or back */
   ev->angle_deg = cone.center_deg;
   ev->angle_left_deg = cone.left_deg;
   ev->angle_right_deg = cone.right_deg;

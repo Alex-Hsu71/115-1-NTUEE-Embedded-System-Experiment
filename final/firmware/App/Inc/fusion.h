@@ -22,7 +22,8 @@ typedef struct {
 
 typedef struct {
   uint8_t     seq;
-  direction_t dir;
+  direction_t dir;          /* from the cone centre: <= -FUSION_DIR_MIN_DEG L, >= + R, else
+                               (or angle unknown) U */
   uint8_t     confidence;   /* 0..100: winning side's share of the vote weight */
   uint8_t     keyword_id;
   int8_t      angle_deg;        /* cone center, or FUSION_ANGLE_UNKNOWN */

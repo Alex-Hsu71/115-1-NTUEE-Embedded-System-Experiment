@@ -19,7 +19,7 @@
 #define DOA_PHAT_BETA          0.7f        /* partial PHAT weighting             */
 #define DOA_GATE_DB            6.0f        /* energy above noise floor (initial value) */
 #define DOA_MIN_CONF           8.0f        /* GCC peak / rms (initial value)    */
-#define DOA_TDOA_OFFSET_US     11.0f       /* calibrated 2026-11-19, docs/measurements/doa-lr.md */
+#define DOA_TDOA_OFFSET_US     2.5f        /* voice calibration 2026-11-19, docs/measurements/doa-lr.md */
 #define DOA_RING_LEN           75u         /* 1.5 s of 20 ms frames             */
 #define MIC_SPACING_M          0.021f
 #define SOUND_SPEED_MPS        343.0f
@@ -68,12 +68,13 @@
 #define FUSION_MIN_FRAMES      5
 #define FUSION_AGREE_RATIO     0.67f
 #define FUSION_WINDOW_MS       1000u
-/* Direction cone (angle + range). tdoa at a full-side source, measured on this
- * board (docs/measurements/doa-lr.md); theory for 21 mm would be 61 us. */
-#define DOA_TDOA_ENDFIRE_US    47.0f
+/* Direction cone (angle + range). tdoa of a talker at full side, measured on
+ * this board with voice (docs/measurements/doa-lr.md); 21 mm theory: 61 us. */
+#define DOA_TDOA_ENDFIRE_US    39.0f
 #define FUSION_CONE_LO_PCT     0.10f       /* cone edges: weighted 10th..90th percentile */
 #define FUSION_CONE_HI_PCT     0.90f
 #define FUSION_CONE_MAX_DEG    120         /* wider than this -> angle unknown  */
+#define FUSION_DIR_MIN_DEG     10          /* |cone centre| below this -> dir U (front/back) */
 #define COOLDOWN_MS            1500u
 
 /* ---- BLE / monitor ---------------------------------------------------- */

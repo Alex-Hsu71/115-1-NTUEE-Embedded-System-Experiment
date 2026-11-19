@@ -219,6 +219,50 @@ static void test_event_carries_cone(void)
   CHECK(ev.angle_deg == -30 && ev.angle_left_deg == -30 && ev.angle_right_deg == -30);
 }
 
+static kw_event_t fire_event(int n)
+{
+  kw_event_t ev;
+  memset(&ev, 0, sizeof ev);
+  fusion_init();
+  int fired = 0;
+  for (int k = 0; k < AVG_WINDOW_LEN && !fired; k++) fired = fusion_on_scores(hi, KWD_N_CLASSES, 5000, frames, n, &ev);
+  CHECK(fired);
+  return ev;
+}
+
+static void test_event_dir_follows_cone_center(void)
+{
+  TEST_BEGIN("event_dir_follows_cone_center");
+  /* most energy straight ahead, a few frames clearly left: the side vote alone
+   * would say LEFT, but the cone centre is ~0 deg -> UNCERTAIN (front/back) */
+  int n = fill(5000, 40, 0.0f, 1);
+  for (int i = 0; i < 6; i++) frames[i].tdoa_us = 0.8f * DOA_TDOA_ENDFIRE_US;
+  uint8_t conf;
+  CHECK(fusion_vote(frames, n, &conf) == DIR_LEFT);
+  kw_event_t ev = fire_event(n);
+  CHECK(ev.angle_deg == 0);
+  CHECK(ev.dir == DIR_UNCERTAIN);
+}
+
+static void test_event_dir_right_from_cone(void)
+{
+  TEST_BEGIN("event_dir_right_from_cone");
+  int n = fill(5000, 40, -0.5f * DOA_TDOA_ENDFIRE_US, 1);
+  kw_event_t ev = fire_event(n);
+  CHECK(ev.angle_deg == 30);
+  CHECK(ev.dir == DIR_RIGHT);
+}
+
+static void test_event_dir_unknown_cone_uncertain(void)
+{
+  TEST_BEGIN("event_dir_unknown_cone_uncertain");
+  int n = fill(5000, 40, DOA_TDOA_ENDFIRE_US, 1);
+  for (int i = 0; i < 20; i++) frames[i].tdoa_us = -DOA_TDOA_ENDFIRE_US;   /* 180 deg wide */
+  kw_event_t ev = fire_event(n);
+  CHECK(ev.angle_deg == FUSION_ANGLE_UNKNOWN);
+  CHECK(ev.dir == DIR_UNCERTAIN);
+}
+
 int main(void)
 {
   set_scores();
@@ -239,5 +283,8 @@ int main(void)
   test_cone_too_few_frames_unknown();
   test_cone_too_wide_unknown();
   test_event_carries_cone();
+  test_event_dir_follows_cone_center();
+  test_event_dir_right_from_cone();
+  test_event_dir_unknown_cone_uncertain();
   TEST_MAIN_END();
 }
