@@ -52,6 +52,9 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/doa_synth.c
     App/Src/stats.c
     App/Src/audio_capture.c
+    App/Src/decim.c
+    App/Src/mfcc.c
+    App/Src/features.c
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm.c
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm_ex.c
 )

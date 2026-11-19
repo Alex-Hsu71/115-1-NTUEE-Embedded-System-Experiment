@@ -12,8 +12,10 @@
 
 #include "app_config.h"
 #include "audio_capture.h"
+#include "decim.h"
 #include "doa.h"
 #include "doa_synth.h"
+#include "features.h"
 #include "perf.h"
 #include "stats.h"
 
@@ -22,6 +24,19 @@ extern UART_HandleTypeDef huart1;
 static osMutexId_t uart_mutex;
 static osThreadId_t monitor_task;
 static TaskHandle_t audio_task;
+static osThreadId_t kwd_task;
+
+/* 16 kHz hops from AudioTask to KwdTask. */
+typedef struct {
+  float    hop[KWS_HOP];
+  uint32_t t_ms;
+} kws_hop_t;
+static osMessageQueueId_t hop_queue;
+static volatile uint32_t dropped_hops;
+
+static struct {
+  stage_stat_t mfcc;
+} kwd_stats;
 
 /* ---- shared pipeline state (guarded by taskENTER_CRITICAL) ------------ */
 static doa_frame_t doa_ring[DOA_RING_LEN];
@@ -45,6 +60,7 @@ static volatile uint32_t button_t_ms;
 
 static void MonitorTask(void *arg);
 static void AudioTask(void *arg);
+static void KwdTask(void *arg);
 
 void uart_printf(const char *fmt, ...)
 {
@@ -120,13 +136,18 @@ void app_start(void)
     .name = "Monitor", .stack_size = 2048, .priority = osPriorityLow };
   static const osThreadAttr_t audio_attr = {
     .name = "Audio", .stack_size = 4096, .priority = osPriorityRealtime };
+  static const osThreadAttr_t kwd_attr = {
+    .name = "Kwd", .stack_size = 4096, .priority = osPriorityAboveNormal };
 
   __HAL_FLASH_PREFETCH_BUFFER_ENABLE();   /* 5 wait states at 120 MHz */
   perf_init();
   uart_mutex = osMutexNew(&uart_mutex_attr);
+  hop_queue = osMessageQueueNew(KWS_HOP_QUEUE_LEN, sizeof(kws_hop_t), NULL);
   stage_stat_reset(&audio_stats.doa);
+  stage_stat_reset(&kwd_stats.mfcc);
   monitor_task = osThreadNew(MonitorTask, NULL, &monitor_attr);
   audio_task = (TaskHandle_t)osThreadNew(AudioTask, NULL, &audio_attr);
+  kwd_task = osThreadNew(KwdTask, NULL, &kwd_attr);
 }
 
 /* ---- AudioTask --------------------------------------------------------- */
@@ -189,8 +210,12 @@ static void AudioTask(void *arg)
   (void)arg;
   float dc_l = 0.0f, dc_r = 0.0f;
 
+  static kws_hop_t hop_out;
+  static float mono[AUDIO_BLOCK_SAMPLES];
+
   osDelay(50);                       /* let MonitorTask print #BOOT first */
   doa_self_test();
+  decim_init();
 
   int rc = audio_capture_start(on_audio_block);
   if (rc != 0) {
@@ -211,6 +236,12 @@ static void AudioTask(void *arg)
     to_float_dc_removed(r, right_f, &dc_r);
     doa_frame_t f;
     doa_process(left_f, right_f, block * AUDIO_BLOCK_MS, &f);
+
+    /* mono 16 kHz hop for the KWS front end; never block the audio path */
+    for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++) mono[i] = 0.5f * (left_f[i] + right_f[i]);
+    decim_process(mono, hop_out.hop);
+    hop_out.t_ms = block * AUDIO_BLOCK_MS;
+    if (osMessageQueuePut(hop_queue, &hop_out, 0, 0) != osOK) dropped_hops++;
     uint32_t c1 = perf_cycles();
 
 #if DOA_DIAG
@@ -246,6 +277,24 @@ static void AudioTask(void *arg)
   }
 }
 
+/* ---- KwdTask ----------------------------------------------------------- */
+static void KwdTask(void *arg)
+{
+  (void)arg;
+  static kws_hop_t hop_in;
+
+  features_init();
+  for (;;) {
+    if (osMessageQueueGet(hop_queue, &hop_in, NULL, osWaitForever) != osOK) continue;
+    uint32_t c0 = perf_cycles();
+    features_push_hop(hop_in.hop);
+    uint32_t c1 = perf_cycles();
+    taskENTER_CRITICAL();
+    stage_stat_add(&kwd_stats.mfcc, c1 - c0);
+    taskEXIT_CRITICAL();
+  }
+}
+
 /* ---- MonitorTask ------------------------------------------------------- */
 static void MonitorTask(void *arg)
 {
@@ -253,7 +302,10 @@ static void MonitorTask(void *arg)
   uart_printf("\r\n#BOOT firmware L4S5 sysclk=%lu\r\n",
               (unsigned long)HAL_RCC_GetSysClockFreq());
 
-  uint32_t t_s = 0, marks_seen = 0, traced_until_ms = 0;
+  uint32_t t_s = 0, marks_seen = 0;
+#if DOA_TRACE_VALID
+  uint32_t traced_until_ms = 0;
+#endif
   for (;;) {
     osDelay(MONITOR_PERIOD_MS);
     t_s++;
@@ -322,18 +374,28 @@ static void MonitorTask(void *arg)
       }
     }
 #endif
+    stage_stat_t mfcc;
+    taskENTER_CRITICAL();
+    mfcc = kwd_stats.mfcc;
+    stage_stat_reset(&kwd_stats.mfcc);
+    taskEXIT_CRITICAL();
+
     char td[16], cf[16];
-    uart_printf("#STAT t=%lus drop=%lu doa_us=%lu/%lu valid=%lu tdoa=%s conf=%s "
-                "heap_min=%u mon_hwm=%lu audio_hwm=%lu\r\n",
+    uart_printf("#STAT t=%lus drop=%lu dropped_hops=%lu audio_us=%lu/%lu mfcc_us=%lu/%lu "
+                "valid=%lu tdoa=%s conf=%s heap_min=%u mon_hwm=%lu audio_hwm=%lu kwd_hwm=%lu\r\n",
                 (unsigned long)t_s,
                 (unsigned long)audio_capture_overruns(),
+                (unsigned long)dropped_hops,
                 (unsigned long)perf_cycles_to_us(stage_stat_avg(&doa)),
                 (unsigned long)perf_cycles_to_us(doa.max),
+                (unsigned long)perf_cycles_to_us(stage_stat_avg(&mfcc)),
+                (unsigned long)perf_cycles_to_us(mfcc.max),
                 (unsigned long)valid,
                 fmt1(td, sizeof td, last.tdoa_us),
                 fmt1(cf, sizeof cf, last.confidence),
                 (unsigned)xPortGetMinimumEverFreeHeapSize(),
                 (unsigned long)(uxTaskGetStackHighWaterMark(monitor_task) * sizeof(StackType_t)),
-                (unsigned long)(uxTaskGetStackHighWaterMark(audio_task) * sizeof(StackType_t)));
+                (unsigned long)(uxTaskGetStackHighWaterMark(audio_task) * sizeof(StackType_t)),
+                (unsigned long)(uxTaskGetStackHighWaterMark(kwd_task) * sizeof(StackType_t)));
   }
 }

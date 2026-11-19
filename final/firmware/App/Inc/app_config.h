@@ -35,6 +35,9 @@
 #define MFCC_NUM_COEFFS        10
 #define MFCC_NUM_FRAMES        49
 #define MFCC_DEC_BITS          1
+#define MFCC_NUM_MEL           40          /* ML-KWS mfcc.h NUM_FBANK_BINS       */
+#define MFCC_MEL_LOW_HZ        20          /* ML-KWS mfcc.h MEL_LOW_FREQ         */
+#define MFCC_MEL_HIGH_HZ       4000        /* ML-KWS mfcc.h MEL_HIGH_FREQ        */
 
 /* ---- KWD (stub until the real model lands) ---------------------------- */
 #define KWD_PERIOD_MS_DEFAULT  40u
