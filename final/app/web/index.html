@@ -91,7 +91,8 @@ function log(line) {
 function onEventValue(dv, source) {
   let ev;
   try { ev = parseEvent(dv); } catch (e) { log(`封包錯誤：${e.message}`); return; }
-  if (!filter.isNew(ev.seq)) return;
+  // Only real BLE events go through the dedup filter, so a simulated seq can't swallow a real one.
+  if (source === 'BLE' && !filter.isNew(ev.seq)) return;
   if (navigator.vibrate) navigator.vibrate(300);
   $('card').dataset.dir = ev.direction;
   $('arrow').textContent = ARROWS[ev.direction];
