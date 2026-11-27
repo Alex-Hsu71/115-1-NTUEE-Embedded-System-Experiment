@@ -127,12 +127,22 @@
   <h2>事件紀錄（最近 20 筆）</h2>
   <ul id="log"></ul>
 </main>
+<script>
+  // If the module below fails to load (e.g. a cached, older payload.js), nothing
+  // would respond. Say so instead of leaving a dead "連線" button.
+  setTimeout(() => {
+    if (!window.appReady) document.getElementById('notice').textContent =
+      '網頁沒有正常載入（可能是舊版快取）。請重新整理；仍不行就關掉分頁重開。';
+  }, 3000);
+</script>
 <script type="module">
+// payload.js is imported with ?v=: bump it whenever payload.js changes, so a
+// browser never pairs a new index.html with a cached old payload.js.
 import {
   DEVICE_NAME, SERVICE_UUID, EVENT_UUID, STATUS_UUID,
   parseEvent, parseStatus, eventText, createEventFilter, linkState, coneSectors, angleText,
   sector360, bearingText, bearingFromXY, coneError, coneContains, recordsCsv,
-} from './payload.js';
+} from './payload.js?v=2026-11-27b';
 
 const LOG_MAX = 20;
 const ARROWS = { L: '←', R: '→', U: '?' };
@@ -443,6 +453,7 @@ document.querySelectorAll('[data-sim360]').forEach((b) => b.addEventListener('cl
 
 renderStatus();
 setInterval(renderStatus, 1000);
+window.appReady = true;
 </script>
 </body>
 </html>
