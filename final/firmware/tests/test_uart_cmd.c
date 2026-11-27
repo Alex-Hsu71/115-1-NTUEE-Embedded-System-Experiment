@@ -27,6 +27,8 @@ static void test_cmd_ok(void)
   CHECK(ok("fake off", CMD_FAKE, 0) && c.fake == FAKE_OFF);
   CHECK(ok("report", CMD_REPORT, 0));
   CHECK(ok("  report  ", CMD_REPORT, 0));
+  CHECK(ok("tilt", CMD_TILT, 0));
+  CHECK(err("tilt 3"));
 }
 
 static void test_cmd_empty(void)

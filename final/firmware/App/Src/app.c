@@ -19,6 +19,7 @@
 #include "doa_synth.h"
 #include "features.h"
 #include "fusion.h"
+#include "imu.h"
 #include "kwd.h"
 #include "kwd_stub.h"
 #if KWD_MODEL_DSCNN
@@ -29,6 +30,7 @@
 #endif
 #include "perf.h"
 #include "stats.h"
+#include "tilt.h"
 #include "uart_cmd.h"
 
 extern UART_HandleTypeDef huart1;
@@ -500,6 +502,42 @@ static void print_budget(uint32_t cpu_pct, uint32_t drop, uint32_t skip)
 #endif
 }
 
+/* Board tilt from the LSM6DSL: which board axis is vertical and how far it is off.
+ * Takes about 0.3 s; the board must be still. */
+static int imu_rc = 1;  /* 1 = not initialised yet */
+static void print_tilt(void)
+{
+  float a[3];
+  tilt_t t;
+  char b[6][12];
+  static const char axis_name[3] = {'X', 'Y', 'Z'};
+
+  if (imu_rc != 0) imu_rc = imu_init();
+  if (imu_rc != 0) {
+    uart_printf("#TILT imu_init rc=%d\r\n", imu_rc);
+    return;
+  }
+  if (imu_read_accel_avg(a, 32) != 0) {
+    uart_printf("#TILT read failed\r\n");
+    return;
+  }
+  uart_printf("#TILT g_mg X=%s Y=%s Z=%s\r\n", fmt1(b[0], sizeof b[0], a[0] * 1000.0f),
+              fmt1(b[1], sizeof b[1], a[1] * 1000.0f), fmt1(b[2], sizeof b[2], a[2] * 1000.0f));
+  if (tilt_from_accel(a, &t) != 0) {
+    uart_printf("#TILT |g|=%s mg: board moving? keep it still and retry\r\n",
+                fmt1(b[0], sizeof b[0], t.g_norm * 1000.0f));
+    return;
+  }
+  int v = t.vertical_axis, j = (v + 1) % 3, k = (v + 2) % 3;
+  uart_printf("#TILT vertical=%c%c off_vertical=%s deg lean %c=%s %c=%s deg "
+              "axis_from_up X=%s Y=%s Z=%s\r\n",
+              t.up_sign > 0 ? '+' : '-', axis_name[v], fmt1(b[0], sizeof b[0], t.tilt_deg),
+              axis_name[j], fmt1(b[1], sizeof b[1], t.lean_deg[j]),
+              axis_name[k], fmt1(b[2], sizeof b[2], t.lean_deg[k]),
+              fmt1(b[3], sizeof b[3], t.axis_deg[0]), fmt1(b[4], sizeof b[4], t.axis_deg[1]),
+              fmt1(b[5], sizeof b[5], t.axis_deg[2]));
+}
+
 static void handle_command(uint32_t cpu_pct)
 {
   uart_cmd_t c;
@@ -530,6 +568,9 @@ static void handle_command(uint32_t cpu_pct)
     break;
   case CMD_REPORT:
     print_budget(cpu_pct, audio_capture_overruns(), kwd_stats.skipped_inferences);
+    break;
+  case CMD_TILT:
+    print_tilt();
     break;
   default:
     break;
@@ -585,6 +626,7 @@ static void MonitorTask(void *arg)
   (void)arg;
   uart_printf("\r\n#BOOT firmware L4S5 sysclk=%lu\r\n",
               (unsigned long)HAL_RCC_GetSysClockFreq());
+  print_tilt();
 
   uint32_t t_s = 0, marks_seen = 0, cpu_pct = 0;
   uint32_t last_idle = ulTaskGetIdleRunTimeCounter(), last_total = perf_cycles();

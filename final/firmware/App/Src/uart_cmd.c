@@ -64,6 +64,10 @@ int uart_cmd_parse(const char *line, uart_cmd_t *out)
     out->kind = CMD_REPORT;
     return 0;
   }
+  if (strcmp(tok[0], "tilt") == 0 && n == 1) {
+    out->kind = CMD_TILT;
+    return 0;
+  }
   if (strcmp(tok[0], "arena") == 0 && n == 2) {
     if (parse_u32(tok[1], KWD_ARENA_MAX, &v) || v == 0) return fail(out);
     out->kind = CMD_ARENA;
