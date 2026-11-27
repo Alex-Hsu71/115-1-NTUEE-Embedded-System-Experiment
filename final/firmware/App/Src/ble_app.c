@@ -96,10 +96,10 @@ int ble_app_send_event(const kw_event_t *ev)
   return aci_gatt_update_char_value(svc_handle, event_handle, 0, BLE_EVENT_LEN, b) ? -1 : 0;
 }
 
-int ble_app_send_status(uint16_t uptime_s, uint8_t state)
+int ble_app_send_status(uint16_t uptime_s, uint8_t state, uint8_t flags)
 {
   uint8_t b[4];
-  ble_encode_status(uptime_s, state, 0, b);
+  ble_encode_status(uptime_s, state, flags, b);
   /* updates the readable value even when nobody is connected */
   return aci_gatt_update_char_value(svc_handle, status_handle, 0, 4, b) ? -1 : 0;
 }

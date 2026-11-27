@@ -16,6 +16,6 @@ int  ble_app_init(void);           /* 0 on success; task context */
 void ble_app_process(void);        /* handle pending module events */
 int  ble_app_is_connected(void);
 int  ble_app_send_event(const kw_event_t *ev);            /* -1 if not connected */
-int  ble_app_send_status(uint16_t uptime_s, uint8_t state);
+int  ble_app_send_status(uint16_t uptime_s, uint8_t state, uint8_t flags);  /* flags: BLE_FLAG_* */
 
 #endif /* BLE_APP_H */

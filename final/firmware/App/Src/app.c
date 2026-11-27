@@ -615,7 +615,7 @@ static void BleTask(void *arg)
       next_status = now + BLE_STATUS_PERIOD_MS;
       uint8_t state = (now - last_event_tick < COOLDOWN_MS && events_total) ? BLE_STATE_COOLDOWN
                                                                              : BLE_STATE_LISTENING;
-      ble_app_send_status((uint16_t)(now / 1000u), state);
+      ble_app_send_status((uint16_t)(now / 1000u), state, 0);
     }
   }
 }
