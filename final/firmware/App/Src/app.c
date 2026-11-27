@@ -447,7 +447,7 @@ static void KwdTask(void *arg)
     int n;
     doa_ring_copy_since(0, frames, DOA_RING_LEN, &n);
     kw_event_t ev;
-    if (fusion_on_scores(scores, KWD_N_CLASSES, hop_in.t_ms, frames, n, &ev)) {
+    if (fusion_on_scores(scores, KWD_N_CLASSES, hop_in.t_ms, frames, n, NULL, 0, 0, &ev)) {
       events_total++;
       osMessageQueuePut(event_queue, &ev, 0, 0);      /* never block inference */
     }

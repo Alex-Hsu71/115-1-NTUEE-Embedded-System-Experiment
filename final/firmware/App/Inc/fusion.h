@@ -12,12 +12,15 @@ typedef enum { DIR_LEFT = 0, DIR_RIGHT = 1, DIR_UNCERTAIN = 2 } direction_t;
 /* Angles are degrees from broadside (perpendicular to the mic axis), negative
  * = left, positive = right. Two mics cannot tell front from back, so every
  * angle stands for itself and its front/back mirror image. */
-#define FUSION_ANGLE_UNKNOWN INT8_MIN
+#define FUSION_ANGLE_UNKNOWN INT16_MIN
+
+#define EVENT_MODE_MIRRORED 0u   /* single board: angle from broadside, front/back mirrored */
+#define EVENT_MODE_360      1u   /* two boards: bearing, 0 front, +90 right, +-180 back   */
 
 typedef struct {
-  int8_t center_deg;   /* energy-weighted median                       */
-  int8_t left_deg;     /* left edge (FUSION_CONE_HI_PCT tdoa percentile)  */
-  int8_t right_deg;    /* right edge (FUSION_CONE_LO_PCT tdoa percentile) */
+  int16_t center_deg;  /* energy-weighted median                                  */
+  int16_t left_deg;    /* left / counter-clockwise edge                          */
+  int16_t right_deg;   /* right / clockwise edge (360: may be < left across 180) */
 } doa_cone_t;
 
 typedef struct {
@@ -26,9 +29,10 @@ typedef struct {
                                (or angle unknown) U */
   uint8_t     confidence;   /* 0..100: winning side's share of the vote weight */
   uint8_t     keyword_id;
-  int8_t      angle_deg;        /* cone center, or FUSION_ANGLE_UNKNOWN */
-  int8_t      angle_left_deg;   /* cone left edge                        */
-  int8_t      angle_right_deg;  /* cone right edge                       */
+  int16_t     angle_deg;        /* cone center, or FUSION_ANGLE_UNKNOWN */
+  int16_t     angle_left_deg;   /* cone left edge                        */
+  int16_t     angle_right_deg;  /* cone right edge                       */
+  uint8_t     mode;             /* EVENT_MODE_MIRRORED or EVENT_MODE_360  */
 } kw_event_t;
 
 void fusion_init(void);
@@ -56,10 +60,20 @@ typedef struct {
 int fusion_pair(const doa_frame_t *a, int na, const doa_frame_t *b, int nb, uint32_t tol_ms,
                 doa_pair_t *out, int max);
 
-/* Feeds one inference result at audio time t_ms. frames may include frames
- * older than the window; only t_ms - FUSION_WINDOW_MS < frame.t_ms count.
- * Returns 1 and fills ev when a keyword event fires. */
+/* 360 bearing cone from A/B pairs: r = -s_a, f = b_front_sign * s_b,
+ * theta = atan2(r, f). Pairs with hypot(r, f) < FUSION_MIN_HORIZ are dropped.
+ * Weighted 10/50/90 percentiles around the weighted circular mean. Returns 0
+ * (angles UNKNOWN) with fewer than FUSION_MIN_FRAMES usable pairs or a cone
+ * wider than FUSION_CONE_MAX_DEG. */
+int fusion_cone360(const doa_pair_t *pairs, int n, int b_front_sign, doa_cone_t *cone);
+
+/* Feeds one inference result at audio time t_ms. frames (board A) and b_frames
+ * (board B, stamped with A's audio time) may include frames older than the
+ * window; only t_ms - FUSION_WINDOW_MS < frame.t_ms <= t_ms count. With
+ * link_up and enough pairs the event is EVENT_MODE_360, else the single-board
+ * mirrored cone. Returns 1 and fills ev when a keyword event fires. */
 int fusion_on_scores(const int8_t *scores, int n_classes, uint32_t t_ms,
-                     const doa_frame_t *frames, int n_frames, kw_event_t *ev);
+                     const doa_frame_t *frames, int n_frames,
+                     const doa_frame_t *b_frames, int n_b, int link_up, kw_event_t *ev);
 
 #endif /* FUSION_H */

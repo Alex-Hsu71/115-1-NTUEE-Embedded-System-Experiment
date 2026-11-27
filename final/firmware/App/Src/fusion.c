@@ -50,9 +50,28 @@ static float tdoa_to_deg(float tdoa_us)
   return -asinf(s) * 57.2957795f;          /* tdoa > 0 = left = negative angle */
 }
 
-static int8_t round_deg(float d)
+static int16_t round_deg(float d)
 {
-  return (int8_t)(d < 0.0f ? d - 0.5f : d + 0.5f);
+  return (int16_t)(d < 0.0f ? d - 0.5f : d + 0.5f);
+}
+
+static float wrap180(float d)
+{
+  while (d > 180.0f) d -= 360.0f;
+  while (d <= -180.0f) d += 360.0f;
+  return d;
+}
+
+/* Weighted percentiles pct[0..2] of the ascending values v[0..m-1]. */
+static void weighted_pct(const float *v, const float *w, int m, float total, const float pct[3],
+                         float out[3])
+{
+  for (int k = 0; k < 3; k++) {
+    float target = pct[k] * total * 0.99999f, cum = 0.0f;
+    int i = 0;
+    while (i < m - 1 && (cum += w[i]) < target) i++;
+    out[k] = v[i];
+  }
 }
 
 int fusion_cone(const doa_frame_t *frames, int n, doa_cone_t *cone)
@@ -77,12 +96,7 @@ int fusion_cone(const doa_frame_t *frames, int n, doa_cone_t *cone)
   /* angle ascends left -> right; weighted percentiles of the angle */
   const float pct[3] = { 1.0f - FUSION_CONE_HI_PCT, 0.5f, 1.0f - FUSION_CONE_LO_PCT };
   float out[3];
-  for (int k = 0; k < 3; k++) {
-    float target = pct[k] * total * 0.99999f, cum = 0.0f;
-    int i = 0;
-    while (i < m - 1 && (cum += w[i]) < target) i++;
-    out[k] = ang[i];
-  }
+  weighted_pct(ang, w, m, total, pct, out);
   if (out[2] - out[0] > (float)FUSION_CONE_MAX_DEG) return 0;
 
   cone->left_deg = round_deg(out[0]);
@@ -124,8 +138,48 @@ int fusion_pair(const doa_frame_t *a, int na, const doa_frame_t *b, int nb, uint
   return m;
 }
 
+int fusion_cone360(const doa_pair_t *pairs, int n, int b_front_sign, doa_cone_t *cone)
+{
+  static float th[DOA_RING_LEN], d[DOA_RING_LEN], w[DOA_RING_LEN], wd[DOA_RING_LEN];
+  int m = 0;
+  float total = 0.0f, sx = 0.0f, sy = 0.0f;
+
+  cone->center_deg = cone->left_deg = cone->right_deg = FUSION_ANGLE_UNKNOWN;
+  for (int i = 0; i < n && m < (int)DOA_RING_LEN; i++) {
+    float r = -pairs[i].s_a, f = (float)b_front_sign * pairs[i].s_b;
+    if (hypotf(r, f) < FUSION_MIN_HORIZ) continue;
+    float t = atan2f(r, f);
+    th[m] = t * 57.2957795f;
+    w[m] = pairs[i].w;
+    sx += w[m] * cosf(t);
+    sy += w[m] * sinf(t);
+    total += w[m];
+    m++;
+  }
+  if (m < FUSION_MIN_FRAMES || total <= 0.0f) return 0;
+
+  float mean = atan2f(sy, sx) * 57.2957795f;
+  for (int i = 0; i < m; i++) {                  /* offsets from the mean, insertion sorted */
+    float v = wrap180(th[i] - mean);
+    int j = i;
+    while (j > 0 && d[j - 1] > v) { d[j] = d[j - 1]; wd[j] = wd[j - 1]; j--; }
+    d[j] = v;
+    wd[j] = w[i];
+  }
+  const float pct[3] = { FUSION_CONE_LO_PCT, 0.5f, FUSION_CONE_HI_PCT };
+  float out[3];
+  weighted_pct(d, wd, m, total, pct, out);
+  if (out[2] - out[0] > (float)FUSION_CONE_MAX_DEG) return 0;
+
+  cone->left_deg = round_deg(wrap180(mean + out[0]));
+  cone->center_deg = round_deg(wrap180(mean + out[1]));
+  cone->right_deg = round_deg(wrap180(mean + out[2]));
+  return 1;
+}
+
 int fusion_on_scores(const int8_t *scores, int n_classes, uint32_t t_ms,
-                     const doa_frame_t *frames, int n_frames, kw_event_t *ev)
+                     const doa_frame_t *frames, int n_frames,
+                     const doa_frame_t *b_frames, int n_b, int link_up, kw_event_t *ev)
 {
   int nc = n_classes < KWD_N_CLASSES ? n_classes : KWD_N_CLASSES;
 
@@ -152,15 +206,31 @@ int fusion_on_scores(const int8_t *scores, int n_classes, uint32_t t_ms,
     if (frames[i].t_ms + FUSION_WINDOW_MS > t_ms && frames[i].t_ms <= t_ms) window[m++] = frames[i];
   }
 
+  static doa_frame_t bwin[DOA_RING_LEN];
+  int mb = 0;
+  for (int i = 0; link_up && i < n_b && mb < (int)DOA_RING_LEN; i++) {
+    if (b_frames[i].t_ms + FUSION_WINDOW_MS > t_ms && b_frames[i].t_ms <= t_ms) bwin[mb++] = b_frames[i];
+  }
+
   ev->seq = next_seq++;
   /* confidence: the side vote's agreement; direction: the cone centre, so the
    * two never contradict (the vote ignores the +-DOA_SIDE_THRESH_US band). */
   (void)fusion_vote(window, m, &ev->confidence);
   doa_cone_t cone;
-  if (!fusion_cone(window, m, &cone)) ev->dir = DIR_UNCERTAIN;
-  else if (cone.center_deg <= -FUSION_DIR_MIN_DEG) ev->dir = DIR_LEFT;
-  else if (cone.center_deg >= FUSION_DIR_MIN_DEG) ev->dir = DIR_RIGHT;
-  else ev->dir = DIR_UNCERTAIN;                   /* straight front or back */
+  static doa_pair_t pairs[DOA_RING_LEN];
+  int np = mb ? fusion_pair(window, m, bwin, mb, LINK_PAIR_TOL_MS, pairs, (int)DOA_RING_LEN) : 0;
+  if (np && fusion_cone360(pairs, np, B_FRONT_SIGN, &cone)) {
+    ev->mode = EVENT_MODE_360;
+    if (cone.center_deg >= -170 && cone.center_deg <= -FUSION_DIR_MIN_DEG) ev->dir = DIR_LEFT;
+    else if (cone.center_deg >= FUSION_DIR_MIN_DEG && cone.center_deg <= 170) ev->dir = DIR_RIGHT;
+    else ev->dir = DIR_UNCERTAIN;                 /* straight front or back */
+  } else {
+    ev->mode = EVENT_MODE_MIRRORED;
+    if (!fusion_cone(window, m, &cone)) ev->dir = DIR_UNCERTAIN;
+    else if (cone.center_deg <= -FUSION_DIR_MIN_DEG) ev->dir = DIR_LEFT;
+    else if (cone.center_deg >= FUSION_DIR_MIN_DEG) ev->dir = DIR_RIGHT;
+    else ev->dir = DIR_UNCERTAIN;                 /* straight front or back */
+  }
   ev->angle_deg = cone.center_deg;
   ev->angle_left_deg = cone.left_deg;
   ev->angle_right_deg = cone.right_deg;

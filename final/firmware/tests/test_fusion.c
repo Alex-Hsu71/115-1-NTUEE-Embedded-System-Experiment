@@ -81,7 +81,7 @@ static void test_fusion_window_ignores_old(void)
   for (uint32_t t = 1200; t <= 2000; t += 20) frames[n++] = mk(t, -30.0f, 1); /* recent: right */
   kw_event_t ev;
   int fired = 0;
-  for (int k = 0; k < 3; k++) fired |= fusion_on_scores(hi, KWD_N_CLASSES, 2000, frames, n, &ev);
+  for (int k = 0; k < 3; k++) fired |= fusion_on_scores(hi, KWD_N_CLASSES, 2000, frames, n, NULL, 0, 0, &ev);
   CHECK(fired);
   CHECK(ev.dir == DIR_RIGHT);
 }
@@ -92,9 +92,9 @@ static void test_fusion_needs_average(void)
   fusion_init();
   kw_event_t ev;
   int n = fill(1000, 10, 30.0f, 1);
-  int fired = fusion_on_scores(hi, KWD_N_CLASSES, 1000, frames, n, &ev);
-  fired |= fusion_on_scores(lo, KWD_N_CLASSES, 1040, frames, n, &ev);
-  fired |= fusion_on_scores(lo, KWD_N_CLASSES, 1080, frames, n, &ev);
+  int fired = fusion_on_scores(hi, KWD_N_CLASSES, 1000, frames, n, NULL, 0, 0, &ev);
+  fired |= fusion_on_scores(lo, KWD_N_CLASSES, 1040, frames, n, NULL, 0, 0, &ev);
+  fired |= fusion_on_scores(lo, KWD_N_CLASSES, 1080, frames, n, NULL, 0, 0, &ev);
   CHECK(!fired);
 }
 
@@ -107,17 +107,17 @@ static void test_fusion_cooldown(void)
   int events = 0;
   uint32_t t = 1000;
   for (int k = 0; k < 3; k++, t += 40)
-    if (fusion_on_scores(hi, KWD_N_CLASSES, t, frames, n, &ev)) events++;
+    if (fusion_on_scores(hi, KWD_N_CLASSES, t, frames, n, NULL, 0, 0, &ev)) events++;
   CHECK(events == 1);
   CHECK(ev.seq == 0);
   uint32_t first_event_t = t - 40;
   for (; t < first_event_t + 1000; t += 40)          /* still high, inside cooldown */
-    if (fusion_on_scores(hi, KWD_N_CLASSES, t, frames, n, &ev)) events++;
+    if (fusion_on_scores(hi, KWD_N_CLASSES, t, frames, n, NULL, 0, 0, &ev)) events++;
   CHECK(events == 1);
   t = first_event_t + COOLDOWN_MS;
   int later = 0;
   for (int k = 0; k < 3; k++, t += 40)
-    if (fusion_on_scores(hi, KWD_N_CLASSES, t, frames, n, &ev)) later++;
+    if (fusion_on_scores(hi, KWD_N_CLASSES, t, frames, n, NULL, 0, 0, &ev)) later++;
   CHECK(later == 1);
   CHECK(ev.seq == 1);
 }
@@ -129,7 +129,7 @@ static void test_fusion_wrong_top_class(void)
   kw_event_t ev;
   int n = fill(1000, 10, 30.0f, 1);
   int fired = 0;
-  for (int k = 0; k < 5; k++) fired |= fusion_on_scores(other, KWD_N_CLASSES, 1000u + 40u * k, frames, n, &ev);
+  for (int k = 0; k < 5; k++) fired |= fusion_on_scores(other, KWD_N_CLASSES, 1000u + 40u * k, frames, n, NULL, 0, 0, &ev);
   CHECK(!fired);
 }
 
@@ -213,7 +213,7 @@ static void test_event_carries_cone(void)
   kw_event_t ev;
   int n = fill(5000, 40, 0.5f * DOA_TDOA_ENDFIRE_US, 1);
   int fired = 0;
-  for (int k = 0; k < AVG_WINDOW_LEN && !fired; k++) fired = fusion_on_scores(hi, KWD_N_CLASSES, 5000, frames, n, &ev);
+  for (int k = 0; k < AVG_WINDOW_LEN && !fired; k++) fired = fusion_on_scores(hi, KWD_N_CLASSES, 5000, frames, n, NULL, 0, 0, &ev);
   CHECK(fired);
   CHECK(ev.dir == DIR_LEFT);
   CHECK(ev.angle_deg == -30 && ev.angle_left_deg == -30 && ev.angle_right_deg == -30);
@@ -225,7 +225,7 @@ static kw_event_t fire_event(int n)
   memset(&ev, 0, sizeof ev);
   fusion_init();
   int fired = 0;
-  for (int k = 0; k < AVG_WINDOW_LEN && !fired; k++) fired = fusion_on_scores(hi, KWD_N_CLASSES, 5000, frames, n, &ev);
+  for (int k = 0; k < AVG_WINDOW_LEN && !fired; k++) fired = fusion_on_scores(hi, KWD_N_CLASSES, 5000, frames, n, NULL, 0, 0, &ev);
   CHECK(fired);
   return ev;
 }
@@ -305,6 +305,148 @@ static void test_pair_values(void)
   CHECK_NEAR(out[0].w, 0.01, 1e-6);
 }
 
+/* ---- 360 cone ------------------------------------------------------------ */
+static doa_pair_t pair_at(float theta_deg)          /* B_FRONT_SIGN +1 geometry */
+{
+  float t = theta_deg / 57.2957795f;
+  doa_pair_t p = { -sinf(t), cosf(t), 1.0f };
+  return p;
+}
+
+static int is_back(int deg) { return deg >= 179 || deg <= -179; }
+
+static void test_cone360_cardinal(void)
+{
+  TEST_BEGIN("cone360_cardinal");
+  const float s_a[4] = { 0, -1, 0, 1 }, s_b[4] = { 1, 0, -1, 0 };
+  const int want[4] = { 0, 90, 180, -90 };
+  for (int k = 0; k < 4; k++) {
+    doa_pair_t p[10];
+    for (int i = 0; i < 10; i++) { p[i].s_a = s_a[k]; p[i].s_b = s_b[k]; p[i].w = 1.0f; }
+    doa_cone_t c;
+    CHECK(fusion_cone360(p, 10, +1, &c) == 1);
+    if (want[k] == 180) CHECK(is_back(c.center_deg));
+    else CHECK_NEAR(c.center_deg, want[k], 1);
+  }
+}
+
+static void test_cone360_sign(void)
+{
+  TEST_BEGIN("cone360_sign");
+  doa_pair_t p[10];
+  for (int i = 0; i < 10; i++) { p[i].s_a = 0; p[i].s_b = 1; p[i].w = 1.0f; }
+  doa_cone_t c;
+  CHECK(fusion_cone360(p, 10, -1, &c) == 1);
+  CHECK(is_back(c.center_deg));
+}
+
+static void test_cone360_wrap_behind(void)
+{
+  TEST_BEGIN("cone360_wrap_behind");
+  doa_pair_t p[10];
+  for (int i = 0; i < 4; i++) p[i] = pair_at(170);
+  for (int i = 4; i < 6; i++) p[i] = pair_at(180);
+  for (int i = 6; i < 10; i++) p[i] = pair_at(-170);
+  doa_cone_t c;
+  CHECK(fusion_cone360(p, 10, +1, &c) == 1);
+  CHECK(is_back(c.center_deg));
+  CHECK_NEAR(c.left_deg, 170, 1);
+  CHECK_NEAR(c.right_deg, -170, 1);
+}
+
+static void test_cone360_spread(void)
+{
+  TEST_BEGIN("cone360_spread");
+  doa_pair_t p[9];
+  for (int i = 0; i < 9; i++) p[i] = pair_at(20.0f + 5.0f * (float)i);
+  doa_cone_t c;
+  CHECK(fusion_cone360(p, 9, +1, &c) == 1);
+  CHECK_NEAR(c.center_deg, 40, 1);
+  CHECK_NEAR(c.left_deg, 20, 1);
+  CHECK_NEAR(c.right_deg, 60, 1);
+}
+
+static void test_cone360_overhead_dropped(void)
+{
+  TEST_BEGIN("cone360_overhead_dropped");
+  doa_pair_t p[14];
+  for (int i = 0; i < 10; i++) { p[i].s_a = -0.1f; p[i].s_b = 0.0f; p[i].w = 1.0f; }
+  for (int i = 10; i < 14; i++) p[i] = pair_at(30);
+  doa_cone_t c;
+  CHECK(fusion_cone360(p, 14, +1, &c) == 0);
+  CHECK(c.center_deg == FUSION_ANGLE_UNKNOWN);
+}
+
+static void test_cone360_too_wide(void)
+{
+  TEST_BEGIN("cone360_too_wide");
+  doa_pair_t p[31];
+  for (int i = 0; i < 31; i++) p[i] = pair_at(10.0f * (float)i);    /* 0..300 deg */
+  doa_cone_t c;
+  CHECK(fusion_cone360(p, 31, +1, &c) == 0);
+}
+
+static doa_frame_t bframes[100];
+
+static kw_event_t fire_dual(int n, int nb, int link_up)
+{
+  kw_event_t ev;
+  memset(&ev, 0, sizeof ev);
+  fusion_init();
+  int fired = 0;
+  for (int k = 0; k < AVG_WINDOW_LEN && !fired; k++)
+    fired = fusion_on_scores(hi, KWD_N_CLASSES, 5000, frames, n, bframes, nb, link_up, &ev);
+  CHECK(fired);
+  return ev;
+}
+
+static int fill_b(int n, float tdoa)
+{
+  for (int i = 0; i < n; i++) bframes[i] = mk(frames[i].t_ms + 3u, tdoa, 1);
+  return n;
+}
+
+static void test_event_360_mode(void)
+{
+  TEST_BEGIN("event_360_mode");
+  int n = fill(5000, 10, -DOA_TDOA_ENDFIRE_US, 1);
+  int nb = fill_b(10, 0.0f);
+  kw_event_t ev = fire_dual(n, nb, 1);
+  CHECK(ev.mode == EVENT_MODE_360);
+  CHECK_NEAR(ev.angle_deg, 90, 1);
+  CHECK(ev.dir == DIR_RIGHT);
+}
+
+static void test_event_360_behind_uncertain_dir(void)
+{
+  TEST_BEGIN("event_360_behind_uncertain_dir");
+  int n = fill(5000, 10, 0.0f, 1);
+  int nb = fill_b(10, -DOA_TDOA_ENDFIRE_US * B_FRONT_SIGN);
+  kw_event_t ev = fire_dual(n, nb, 1);
+  CHECK(ev.mode == EVENT_MODE_360);
+  CHECK(is_back(ev.angle_deg));
+  CHECK(ev.dir == DIR_UNCERTAIN);
+}
+
+static void test_event_fallback_link_down(void)
+{
+  TEST_BEGIN("event_fallback_link_down");
+  int n = fill(5000, 10, -DOA_TDOA_ENDFIRE_US, 1);
+  int nb = fill_b(10, 0.0f);
+  kw_event_t ev = fire_dual(n, nb, 0);
+  CHECK(ev.mode == EVENT_MODE_MIRRORED);
+  CHECK(ev.angle_deg == 90);
+}
+
+static void test_event_fallback_few_pairs(void)
+{
+  TEST_BEGIN("event_fallback_few_pairs");
+  int n = fill(5000, 10, -DOA_TDOA_ENDFIRE_US, 1);
+  fill_b(10, 0.0f);
+  kw_event_t ev = fire_dual(n, 3, 1);
+  CHECK(ev.mode == EVENT_MODE_MIRRORED);
+}
+
 int main(void)
 {
   set_scores();
@@ -332,5 +474,15 @@ int main(void)
   test_pair_skips_invalid();
   test_pair_b_used_once();
   test_pair_values();
+  test_cone360_cardinal();
+  test_cone360_sign();
+  test_cone360_wrap_behind();
+  test_cone360_spread();
+  test_cone360_overhead_dropped();
+  test_cone360_too_wide();
+  test_event_360_mode();
+  test_event_360_behind_uncertain_dir();
+  test_event_fallback_link_down();
+  test_event_fallback_few_pairs();
   TEST_MAIN_END();
 }
