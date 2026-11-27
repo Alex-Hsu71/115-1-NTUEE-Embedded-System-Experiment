@@ -73,6 +73,12 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Drivers/STM32L4xx_HAL_Driver/Src/stm32l4xx_hal_dfsdm_ex.c
 )
 
+# Board role (spec 2026-11-27-dual-board-360-doa-design.md): A = BLE + KWD +
+# fusion, B = DOA streamer on UART4 (no BLE, no KWD).
+set(BOARD_ROLE "A" CACHE STRING "A = BLE + fusion, B = DOA streamer")
+set_property(CACHE BOARD_ROLE PROPERTY STRINGS A B)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE BOARD_ROLE_B=$<STREQUAL:${BOARD_ROLE},B>)
+
 # Keyword detector: the DS-CNN model (default), MicroNet on TFLite Micro, or
 # the resource-budget stub.
 set(KWD_MODEL "dscnn" CACHE STRING "Keyword detector: dscnn, tflm or stub")

@@ -22,6 +22,7 @@
 #include "imu.h"
 #include "kwd.h"
 #include "kwd_stub.h"
+#include "link.h"
 #if KWD_MODEL_DSCNN
 #include "kwd_dscnn.h"
 #endif
@@ -94,9 +95,26 @@ static volatile uint8_t cmd_ready;
 #define FLAG_CMD 0x1u
 
 /* ---- shared pipeline state (guarded by taskENTER_CRITICAL) ------------ */
-static doa_frame_t doa_ring[DOA_RING_LEN];
-static uint32_t    doa_ring_head;      /* next write index   */
-static uint32_t    doa_ring_count;
+typedef struct {
+  doa_frame_t f[DOA_RING_LEN];
+  uint32_t    head;                    /* next write index   */
+  uint32_t    count;
+} doa_ring_t;
+static doa_ring_t a_ring;              /* this board's DOA frames */
+
+/* ---- UART4 link to the other board (B streams, A receives) ------------- */
+UART_HandleTypeDef huart4;
+#if BOARD_ROLE_B
+static uint8_t           link_tx_buf[LINK_FRAME_LEN];
+static uint8_t           link_seq;
+static volatile uint32_t link_tx_ok, link_tx_drop;
+#else
+static doa_ring_t        b_ring;       /* board B's frames, t_ms = A's audio time at reception */
+static uint8_t           link_rx_byte;
+static link_parser_t     link_parser;
+static volatile uint32_t link_last_rx_ms;
+static volatile int      link_ever_rx;
+#endif
 
 static struct {
   stage_stat_t doa;
@@ -117,6 +135,7 @@ static void MonitorTask(void *arg);
 static void AudioTask(void *arg);
 /* (Re)initialises the detector in the arena and adopts its input quantisation. */
 static int kwd_init_rc;
+#if !BOARD_ROLE_B
 static void kwd_start(void)
 {
   float scale;
@@ -125,9 +144,12 @@ static void kwd_start(void)
   if (kwd_init_rc == 0 && kwd_input_quant(&scale, &zero_point) == 0)
     features_set_quant(scale, zero_point);
 }
+#endif
 
+#if !BOARD_ROLE_B
 static void KwdTask(void *arg);
 static void BleTask(void *arg);
+#endif
 
 void uart_printf(const char *fmt, ...)
 {
@@ -153,26 +175,67 @@ static const char *fmt1(char *out, size_t n, float v)
   return out;
 }
 
-void doa_ring_copy_since(uint32_t t_from_ms, doa_frame_t *out, int max, int *n)
+static void ring_copy_since(const doa_ring_t *r, uint32_t t_from_ms, doa_frame_t *out, int max, int *n)
 {
   int k = 0;
   taskENTER_CRITICAL();
-  for (uint32_t i = 0; i < doa_ring_count && k < max; i++) {
-    uint32_t idx = (doa_ring_head + DOA_RING_LEN - doa_ring_count + i) % DOA_RING_LEN;
-    if (doa_ring[idx].t_ms > t_from_ms || (t_from_ms == 0)) out[k++] = doa_ring[idx];
+  for (uint32_t i = 0; i < r->count && k < max; i++) {
+    uint32_t idx = (r->head + DOA_RING_LEN - r->count + i) % DOA_RING_LEN;
+    if (r->f[idx].t_ms > t_from_ms || (t_from_ms == 0)) out[k++] = r->f[idx];
   }
   taskEXIT_CRITICAL();
   *n = k;
 }
 
+/* Caller holds the critical section (task or ISR flavour). */
+static void ring_put(doa_ring_t *r, const doa_frame_t *f)
+{
+  r->f[r->head] = *f;
+  r->head = (r->head + 1) % DOA_RING_LEN;
+  if (r->count < DOA_RING_LEN) r->count++;
+}
+
+void doa_ring_copy_since(uint32_t t_from_ms, doa_frame_t *out, int max, int *n)
+{
+  ring_copy_since(&a_ring, t_from_ms, out, max, n);
+}
+
 static void doa_ring_push(const doa_frame_t *f)
 {
   taskENTER_CRITICAL();
-  doa_ring[doa_ring_head] = *f;
-  doa_ring_head = (doa_ring_head + 1) % DOA_RING_LEN;
-  if (doa_ring_count < DOA_RING_LEN) doa_ring_count++;
+  ring_put(&a_ring, f);
   taskEXIT_CRITICAL();
 }
+
+#if BOARD_ROLE_B
+/* Audio task: never blocks; a frame still being sent makes this one a drop. */
+static void link_send(const doa_frame_t *f)
+{
+  if (huart4.gState != HAL_UART_STATE_READY) { link_tx_drop++; return; }
+  link_encode(f, link_seq++, link_tx_buf);
+  if (HAL_UART_Transmit_IT(&huart4, link_tx_buf, LINK_FRAME_LEN) != HAL_OK) link_tx_drop++;
+}
+#else
+static uint32_t audio_now_ms(void) { return pending_block * AUDIO_BLOCK_MS; }
+
+static int link_up_now(void)
+{
+  return link_is_up(audio_now_ms(), link_last_rx_ms, link_ever_rx);
+}
+
+/* UART4 RX ISR: one byte into the parser; good frames go into b_ring. */
+static void link_on_byte(uint8_t byte)
+{
+  link_rx_t rx;
+  if (!link_parser_feed(&link_parser, byte, &rx)) return;
+  doa_frame_t f = { audio_now_ms(), rx.tdoa_us, rx.confidence, rx.energy_db, rx.valid };
+  UBaseType_t s = taskENTER_CRITICAL_FROM_ISR();
+  ring_put(&b_ring, &f);
+  taskEXIT_CRITICAL_FROM_ISR(s);
+  link_last_rx_ms = f.t_ms;
+  link_ever_rx = 1;
+}
+#endif
 
 /* DMA ISR context. */
 static void on_audio_block(const int32_t *left, const int32_t *right, uint32_t block_idx)
@@ -203,6 +266,13 @@ void HAL_GPIO_EXTI_Callback(uint16_t pin)
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h)
 {
+#if !BOARD_ROLE_B
+  if (h == &huart4) {
+    link_on_byte(link_rx_byte);
+    HAL_UART_Receive_IT(&huart4, &link_rx_byte, 1);
+    return;
+  }
+#endif
   if (h != &huart1) return;
   char c = (char)rx_byte;
   if (c == '\r' || c == '\n') {
@@ -222,11 +292,50 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h)
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *h)
 {
   if (h == &huart1) HAL_UART_Receive_IT(&huart1, &rx_byte, 1);   /* re-arm after overrun */
+#if !BOARD_ROLE_B
+  if (h == &huart4) HAL_UART_Receive_IT(&huart4, &link_rx_byte, 1);
+#endif
 }
+
+#if BOARD_ROLE_B
+void HAL_UART_TxCpltCallback(UART_HandleTypeDef *h)
+{
+  if (h == &huart4) link_tx_ok++;
+}
+#endif
 
 void USART1_IRQHandler(void)
 {
   HAL_UART_IRQHandler(&huart1);
+}
+
+void UART4_IRQHandler(void)
+{
+  HAL_UART_IRQHandler(&huart4);
+}
+
+/* UART4 on PA0 (TX, ARD_D1) / PA1 (RX, ARD_D0); pins are set up by MX_GPIO_Init. */
+static void link_hw_init(void)
+{
+  __HAL_RCC_UART4_CLK_ENABLE();
+  huart4.Instance = UART4;
+  huart4.Init.BaudRate = LINK_BAUD;
+  huart4.Init.WordLength = UART_WORDLENGTH_8B;
+  huart4.Init.StopBits = UART_STOPBITS_1;
+  huart4.Init.Parity = UART_PARITY_NONE;
+  huart4.Init.Mode = UART_MODE_TX_RX;
+  huart4.Init.HwFlowCtl = UART_HWCONTROL_NONE;
+  huart4.Init.OverSampling = UART_OVERSAMPLING_16;
+  huart4.Init.OneBitSampling = UART_ONE_BIT_SAMPLE_DISABLE;
+  huart4.Init.ClockPrescaler = UART_PRESCALER_DIV1;
+  huart4.AdvancedInit.AdvFeatureInit = UART_ADVFEATURE_NO_INIT;
+  if (HAL_UART_Init(&huart4) != HAL_OK) return;
+  HAL_NVIC_SetPriority(UART4_IRQn, 6, 0);
+  HAL_NVIC_EnableIRQ(UART4_IRQn);
+#if !BOARD_ROLE_B
+  link_parser_init(&link_parser);
+  HAL_UART_Receive_IT(&huart4, &link_rx_byte, 1);
+#endif
 }
 
 void app_start(void)
@@ -250,10 +359,17 @@ void app_start(void)
   kwd_stub_set_cpu_us(cfg_cpu_us);
   monitor_task = osThreadNew(MonitorTask, NULL, &monitor_attr);
   audio_task = (TaskHandle_t)osThreadNew(AudioTask, NULL, &audio_attr);
+#if !BOARD_ROLE_B                         /* board B: no KWD, no BLE (one NameAlert only) */
   kwd_task = osThreadNew(KwdTask, NULL, &kwd_attr);
   static const osThreadAttr_t ble_attr = {
     .name = "Ble", .stack_size = 2048, .priority = osPriorityNormal };
   ble_task = osThreadNew(BleTask, NULL, &ble_attr);
+#else
+  (void)kwd_attr;
+  (void)kwd_arena;
+  (void)kwd_init_rc;
+#endif
+  link_hw_init();
 
   HAL_NVIC_SetPriority(USART1_IRQn, 6, 0);
   HAL_NVIC_EnableIRQ(USART1_IRQn);
@@ -347,11 +463,17 @@ static void AudioTask(void *arg)
     doa_frame_t f;
     doa_process(left_f, right_f, block * AUDIO_BLOCK_MS, &f);
 
+#if BOARD_ROLE_B
+    link_send(&f);
+    (void)mono;
+    (void)hop_out;
+#else
     /* mono 16 kHz hop for the KWS front end; never block the audio path */
     for (unsigned i = 0; i < AUDIO_BLOCK_SAMPLES; i++) mono[i] = 0.5f * (left_f[i] + right_f[i]);
     decim_process(mono, hop_out.hop);
     hop_out.t_ms = block * AUDIO_BLOCK_MS;
     if (osMessageQueuePut(hop_queue, &hop_out, 0, 0) != osOK) dropped_hops++;
+#endif
     uint32_t c1 = perf_cycles();
 
 #if DOA_DIAG
@@ -387,13 +509,14 @@ static void AudioTask(void *arg)
   }
 }
 
+#if !BOARD_ROLE_B
 /* ---- KwdTask ----------------------------------------------------------- */
 static void KwdTask(void *arg)
 {
   (void)arg;
   static kws_hop_t hop_in;
   static int8_t scores[KWD_N_CLASSES];
-  static doa_frame_t frames[DOA_RING_LEN];
+  static doa_frame_t frames[DOA_RING_LEN], bframes[DOA_RING_LEN];
   uint32_t hops = 0, last_fake_ms = 0;
 
   features_init();
@@ -444,15 +567,19 @@ static void KwdTask(void *arg)
     }
 #endif
 
-    int n;
+    int n, nb = 0;
     doa_ring_copy_since(0, frames, DOA_RING_LEN, &n);
+    int up = link_up_now();
+    if (up) ring_copy_since(&b_ring, 0, bframes, DOA_RING_LEN, &nb);
     kw_event_t ev;
-    if (fusion_on_scores(scores, KWD_N_CLASSES, hop_in.t_ms, frames, n, NULL, 0, 0, &ev)) {
+    if (fusion_on_scores(scores, KWD_N_CLASSES, hop_in.t_ms, frames, n, bframes, nb, up, &ev)) {
       events_total++;
       osMessageQueuePut(event_queue, &ev, 0, 0);      /* never block inference */
     }
   }
 }
+
+#endif /* !BOARD_ROLE_B */
 
 /* ---- budget report ----------------------------------------------------- */
 extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss, _estack;
@@ -578,6 +705,7 @@ static void handle_command(uint32_t cpu_pct)
   uart_printf("#OK %s\r\n", line);
 }
 
+#if !BOARD_ROLE_B
 static const char *dir_name(direction_t d)
 {
   return d == DIR_LEFT ? "L" : d == DIR_RIGHT ? "R" : "U";
@@ -601,13 +729,14 @@ static void BleTask(void *arg)
       last_event_tick = osKernelGetTickCount();
       int sent = (ble_init_rc == 0) && ble_app_send_event(&ev) == 0;
       if (!sent) ble_drop++;
+      const char *mode = ev.mode == EVENT_MODE_360 ? "360" : "mir";
       if (ev.angle_deg == FUSION_ANGLE_UNKNOWN)
-        uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u ang=? ble=%s\r\n", ev.seq, dir_name(ev.dir),
-                    ev.confidence, ev.keyword_id, sent ? "sent" : "dropped");
+        uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u mode=%s ang=? ble=%s\r\n", ev.seq,
+                    dir_name(ev.dir), ev.confidence, ev.keyword_id, mode, sent ? "sent" : "dropped");
       else
-        uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u ang=%d [%d,%d] ble=%s\r\n", ev.seq,
-                    dir_name(ev.dir), ev.confidence, ev.keyword_id, ev.angle_deg, ev.angle_left_deg,
-                    ev.angle_right_deg, sent ? "sent" : "dropped");
+        uart_printf("#EVENT seq=%u dir=%s conf=%u kw=%u mode=%s ang=%d [%d,%d] ble=%s\r\n", ev.seq,
+                    dir_name(ev.dir), ev.confidence, ev.keyword_id, mode, ev.angle_deg,
+                    ev.angle_left_deg, ev.angle_right_deg, sent ? "sent" : "dropped");
     }
 
     uint32_t now = osKernelGetTickCount();
@@ -615,17 +744,19 @@ static void BleTask(void *arg)
       next_status = now + BLE_STATUS_PERIOD_MS;
       uint8_t state = (now - last_event_tick < COOLDOWN_MS && events_total) ? BLE_STATE_COOLDOWN
                                                                              : BLE_STATE_LISTENING;
-      ble_app_send_status((uint16_t)(now / 1000u), state, 0);
+      ble_app_send_status((uint16_t)(now / 1000u), state, link_up_now() ? BLE_FLAG_B_LINKED : 0u);
     }
   }
 }
+
+#endif /* !BOARD_ROLE_B */
 
 /* ---- MonitorTask ------------------------------------------------------- */
 static void MonitorTask(void *arg)
 {
   (void)arg;
-  uart_printf("\r\n#BOOT firmware L4S5 sysclk=%lu\r\n",
-              (unsigned long)HAL_RCC_GetSysClockFreq());
+  uart_printf("\r\n#BOOT firmware L4S5 sysclk=%lu role=%s\r\n",
+              (unsigned long)HAL_RCC_GetSysClockFreq(), BOARD_ROLE_B ? "B" : "A");
   print_tilt();
 
   uint32_t t_s = 0, marks_seen = 0, cpu_pct = 0;
@@ -747,9 +878,17 @@ static void MonitorTask(void *arg)
                 (unsigned)xPortGetMinimumEverFreeHeapSize(),
                 (unsigned long)(uxTaskGetStackHighWaterMark(monitor_task) * sizeof(StackType_t)),
                 (unsigned long)(uxTaskGetStackHighWaterMark(audio_task) * sizeof(StackType_t)),
-                (unsigned long)(uxTaskGetStackHighWaterMark(kwd_task) * sizeof(StackType_t)),
-                (unsigned long)(uxTaskGetStackHighWaterMark(ble_task) * sizeof(StackType_t)),
-                ble_init_rc ? "err" : (ble_app_is_connected() ? "connected" : "advertising"),
+                (unsigned long)(kwd_task ? uxTaskGetStackHighWaterMark(kwd_task) * sizeof(StackType_t) : 0u),
+                (unsigned long)(ble_task ? uxTaskGetStackHighWaterMark(ble_task) * sizeof(StackType_t) : 0u),
+                BOARD_ROLE_B ? "off" : ble_init_rc ? "err" : (ble_app_is_connected() ? "connected" : "advertising"),
                 (unsigned long)ble_drop);
+#if BOARD_ROLE_B
+    uart_printf("#LINK role=B tx_ok=%lu tx_drop=%lu\r\n", (unsigned long)link_tx_ok,
+                (unsigned long)link_tx_drop);
+#else
+    uart_printf("#LINK role=A link=%s rx_ok=%lu crc=%lu gap=%lu\r\n", link_up_now() ? "up" : "down",
+                (unsigned long)link_parser.ok, (unsigned long)link_parser.crc_err,
+                (unsigned long)link_parser.seq_gap);
+#endif
   }
 }

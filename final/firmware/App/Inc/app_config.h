@@ -19,7 +19,14 @@
 #define DOA_PHAT_BETA          0.7f        /* partial PHAT weighting             */
 #define DOA_GATE_DB            6.0f        /* energy above noise floor (initial value) */
 #define DOA_MIN_CONF           8.0f        /* GCC peak / rms (initial value)    */
+#ifndef BOARD_ROLE_B
+#define BOARD_ROLE_B           0           /* 1 = board B (DOA streamer), set by CMake BOARD_ROLE */
+#endif
+#if BOARD_ROLE_B
+#define DOA_TDOA_OFFSET_US     0.0f        /* board B: placeholder until calibrated (docs/measurements/doa-360.md) */
+#else
 #define DOA_TDOA_OFFSET_US     2.5f        /* voice calibration 2026-11-19, docs/measurements/doa-lr.md */
+#endif
 #define DOA_RING_LEN           75u         /* 1.5 s of 20 ms frames             */
 #define MIC_SPACING_M          0.021f
 #define SOUND_SPEED_MPS        343.0f
