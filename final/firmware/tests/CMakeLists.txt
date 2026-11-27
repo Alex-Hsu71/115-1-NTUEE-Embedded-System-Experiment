@@ -38,6 +38,7 @@ add_library(app_host STATIC
   ${FW}/App/Src/uart_cmd.c
   ${FW}/App/Src/ble_payload.c
   ${FW}/App/Src/tilt.c
+  ${FW}/App/Src/link.c
   fakes/perf_fake.c
 )
 target_include_directories(app_host PUBLIC ${FW}/App/Inc ${CMAKE_CURRENT_SOURCE_DIR})
@@ -104,3 +105,4 @@ target_include_directories(test_kwd_tflm PRIVATE ref/mlkws ref/micronet)
 target_compile_options(test_kwd_tflm PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++17 -fno-rtti -fno-exceptions -include cstdint>)
 target_link_libraries(test_kwd_tflm PRIVATE tflm_host app_host)
 add_test(NAME test_kwd_tflm COMMAND test_kwd_tflm)
+add_host_test(test_link)

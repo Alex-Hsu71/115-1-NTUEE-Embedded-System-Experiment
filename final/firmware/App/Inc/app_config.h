@@ -88,6 +88,13 @@
 #define FUSION_DIR_MIN_DEG     10          /* |cone centre| below this -> dir U (front/back) */
 #define COOLDOWN_MS            1500u
 
+/* ---- Dual-board link (spec 2026-11-27-dual-board-360-doa-design.md) ---- */
+#define LINK_BAUD              115200u
+#define LINK_PAIR_TOL_MS       20u         /* A/B frames pair if stamps differ by <= this */
+#define LINK_TIMEOUT_MS        500u        /* no good B frame for this long -> link down */
+#define FUSION_MIN_HORIZ       0.15f       /* |(r,f)| below this: source overhead, pair dropped */
+#define B_FRONT_SIGN           (+1)        /* which way board B was turned; set by calibration */
+
 /* ---- BLE / monitor ---------------------------------------------------- */
 #define BLE_STATUS_PERIOD_MS   2000u
 #define MONITOR_PERIOD_MS      1000u

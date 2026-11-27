@@ -61,6 +61,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/Src/ble_app.c
     App/Src/imu.c
     App/Src/tilt.c
+    App/Src/link.c
     App/BLE/bnrg_hci.c
     App/BLE/ble_core/bluenrg_gap_aci.c
     App/BLE/ble_core/bluenrg_gatt_aci.c
