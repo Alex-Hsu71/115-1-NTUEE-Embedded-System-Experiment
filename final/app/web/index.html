@@ -55,12 +55,29 @@
   #log { list-style: none; margin: 0; padding: 0; font-size: 14px;
          font-family: ui-monospace, Consolas, monospace; }
   #log li { padding: 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  /* test mode: the user marks where they really are */
+  #testToggle { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+  #testToggle input { width: 22px; height: 22px; }
+  #test { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px;
+          display: flex; flex-direction: column; gap: 10px; }
+  #test[hidden] { display: none; }
+  #testHint, #testStats { color: var(--muted); font-size: 15px; }
+  #truthText { font-size: 17px; font-weight: 600; }
+  .dirs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .dirs button { min-width: 0; padding: 10px 4px; font-size: 15px; }
+  .dirs span { display: block; }
+  #compass.marking { touch-action: none; cursor: crosshair; }
+  #compass .truth { stroke: var(--ok); stroke-width: 4; stroke-linecap: round; }
+  #compass .truth-dot { fill: var(--ok); }
+  #csvOut { width: 100%; height: 140px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  #csvOut[hidden] { display: none; }
 </style>
 </head>
 <body>
 <main>
   <div id="status" data-kind="idle"><span id="dot"></span><span id="statusText">未連線</span></div>
   <div id="notice"></div>
+  <label id="testToggle"><input type="checkbox" id="testMode">測試模式（標記真實方向）</label>
   <section id="card" data-dir="">
     <div id="arrow">·</div>
     <svg id="compass" viewBox="-120 -120 240 240" hidden aria-label="聲音方向">
@@ -71,6 +88,8 @@
       <path id="frontFan" class="front"></path>
       <line id="backRay" class="ray back-ray"></line>
       <line id="frontRay" class="ray"></line>
+      <line id="truthRay" class="truth" hidden></line>
+      <circle id="truthDot" class="truth-dot" r="7" hidden></circle>
       <circle class="head" r="12"></circle>
       <path class="nose" d="M -5 -11 L 0 -19 L 5 -11 Z"></path>
       <text class="label" x="0" y="-111">前</text>
@@ -81,6 +100,19 @@
     <div id="text">等待叫名</div>
     <div id="angle"></div>
     <div id="meta">&nbsp;</div>
+  </section>
+  <section id="test" hidden>
+    <div id="testHint">喊完名字後，在上方圓盤點或拖曳標出你實際的方向（綠線），或按下面的方位，再按「記錄」。</div>
+    <div class="dirs">
+      <button data-truth="-45">左前</button><button data-truth="0">正前</button><button data-truth="45">右前</button>
+      <button data-truth="-90">左</button><span></span><button data-truth="90">右</button>
+      <button data-truth="-135">左後</button><button data-truth="180">正後</button><button data-truth="135">右後</button>
+    </div>
+    <div id="truthText">真實方向：未標記</div>
+    <div class="row"><button id="saveRec" class="primary" disabled>記錄</button></div>
+    <div id="testStats">尚未記錄</div>
+    <div class="row"><button id="copyRec">複製結果</button><button id="clearRec">清除全部</button></div>
+    <textarea id="csvOut" readonly hidden></textarea>
   </section>
   <div class="row"><button id="connect" class="primary">連線</button></div>
   <div class="row">
@@ -99,7 +131,7 @@
 import {
   DEVICE_NAME, SERVICE_UUID, EVENT_UUID, STATUS_UUID,
   parseEvent, parseStatus, eventText, createEventFilter, linkState, coneSectors, angleText,
-  sector360, bearingText,
+  sector360, bearingText, bearingFromXY, coneError, coneContains, recordsCsv,
 } from './payload.js';
 
 const LOG_MAX = 20;
@@ -135,8 +167,11 @@ function onEventValue(dv, source) {
   $('card').dataset.dir = ev.cone && ev.cone.mode === '360' ? '360' : ev.direction;
   $('arrow').textContent = ARROWS[ev.direction];
   $('arrow').hidden = !!ev.cone;
-  $('compass').toggleAttribute('hidden', !ev.cone);   // SVG has no .hidden property
+  $('compass').toggleAttribute('hidden', !ev.cone && !testMode);   // SVG has no .hidden property
   if (ev.cone) drawCone(ev.cone);
+  else clearCone();
+  lastEv = ev;
+  renderTest();
   $('text').textContent = eventText(ev);
   $('angle').textContent = !ev.cone ? '' : ev.cone.mode === '360' ? bearingText(ev.cone) : angleText(ev.cone);
   $('meta').textContent = `信心 ${ev.confidence}% · #${ev.seq} · ${time()}`;
@@ -163,7 +198,13 @@ const setRay = (id, deg) => {
   el.setAttribute('x2', x); el.setAttribute('y2', y);
 };
 
+function clearCone() {
+  for (const id of ['frontFan', 'backFan']) $(id).setAttribute('d', '');
+  for (const id of ['frontRay', 'backRay']) $(id).toggleAttribute('hidden', true);
+}
+
 function drawCone(cone) {
+  $('frontRay').toggleAttribute('hidden', false);
   const single = cone.mode === '360';         // two boards: one sector, no mirror image
   const front = single ? sector360(cone) : coneSectors(cone).front;
   $('frontFan').setAttribute('d', fanPath(front));
@@ -250,6 +291,133 @@ if (!navigator.bluetooth) {
 } else {
   $('connect').addEventListener('click', connect);
 }
+
+// ---- test mode -------------------------------------------------------------
+const STORE = 'namealert.test.v1';
+const DIR8 = ['正前', '右前', '右', '右後', '正後', '左後', '左', '左前'];
+const dir8 = (b) => DIR8[Math.round(((b % 360) + 360) % 360 / 45) % 8];
+let testMode = false;
+let lastEv = null;
+let truth = null;
+let savedSeq = null;
+let clearArmed = 0;
+let records = (() => {
+  try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch { return []; }
+})();
+const persist = () => { try { localStorage.setItem(STORE, JSON.stringify(records)); } catch {} };
+
+function setTruth(b) {
+  truth = b;
+  const [x1, y1] = pt(b, FAN_R + 4);
+  const [x2, y2] = pt(b, 100);
+  const ray = $('truthRay');
+  ray.setAttribute('x1', 0); ray.setAttribute('y1', 0);
+  ray.setAttribute('x2', x1); ray.setAttribute('y2', y1);
+  $('truthDot').setAttribute('cx', x2); $('truthDot').setAttribute('cy', y2);
+  renderTest();
+}
+
+function renderTest() {
+  $('test').hidden = !testMode;
+  $('compass').classList.toggle('marking', testMode);
+  $('truthRay').toggleAttribute('hidden', !testMode || truth === null);
+  $('truthDot').toggleAttribute('hidden', !testMode || truth === null);
+  if (!testMode) return;
+  if (!lastEv) $('compass').toggleAttribute('hidden', false);
+  let t = truth === null ? '真實方向：未標記' : `真實方向：${dir8(truth)}（${truth}°）`;
+  if (truth !== null && lastEv && lastEv.cone) {
+    const e = coneError(lastEv.cone, truth);
+    t += ` · 誤差 ${e}° · ${coneContains(lastEv.cone, truth) ? '在扇形內' : '不在扇形內'}`;
+  }
+  $('truthText').textContent = t;
+  const can = lastEv && truth !== null && savedSeq !== lastEv.seq;
+  $('saveRec').disabled = !can;
+  $('saveRec').textContent = lastEv ? (savedSeq === lastEv.seq ? `#${lastEv.seq} 已記錄` : `記錄 #${lastEv.seq}`) : '記錄（先喊名字）';
+  const withCone = records.filter((r) => r.center !== '');
+  const hits = withCone.filter((r) => r.hit).length;
+  const errs = withCone.map((r) => r.err).sort((a, b) => a - b);
+  const med = errs.length ? errs[Math.floor(errs.length / 2)] : null;
+  $('testStats').textContent = records.length
+    ? `已記錄 ${records.length} 筆 · 有方向 ${withCone.length} 筆 · 在扇形內 ${hits}/${withCone.length}`
+      + (med === null ? '' : ` · 誤差中位數 ${med}°`)
+    : '尚未記錄';
+}
+
+$('testMode').addEventListener('change', (e) => {
+  testMode = e.target.checked;
+  try { localStorage.setItem(STORE + '.on', testMode ? '1' : ''); } catch {}
+  if (!testMode && !(lastEv && lastEv.cone)) $('compass').toggleAttribute('hidden', true);
+  renderTest();
+});
+
+let dragging = false;
+const markFromPointer = (e) => {
+  const svg = $('compass');
+  const p = svg.createSVGPoint();
+  p.x = e.clientX; p.y = e.clientY;
+  const q = p.matrixTransform(svg.getScreenCTM().inverse());
+  if (Math.hypot(q.x, q.y) < 8) return;       // too close to the centre to mean a direction
+  setTruth(bearingFromXY(q.x, q.y));
+};
+$('compass').addEventListener('pointerdown', (e) => {
+  if (!testMode) return;
+  dragging = true;
+  $('compass').setPointerCapture(e.pointerId);
+  markFromPointer(e);
+});
+$('compass').addEventListener('pointermove', (e) => { if (testMode && dragging) markFromPointer(e); });
+$('compass').addEventListener('pointerup', () => { dragging = false; });
+$('compass').addEventListener('pointercancel', () => { dragging = false; });
+document.querySelectorAll('[data-truth]').forEach((b) =>
+  b.addEventListener('click', () => setTruth(Number(b.dataset.truth))));
+
+$('saveRec').addEventListener('click', () => {
+  if (!lastEv || truth === null) return;
+  const c = lastEv.cone;
+  records.push({
+    t: time(), seq: lastEv.seq, mode: c ? c.mode : 'none',
+    center: c ? c.center : '', left: c ? c.left : '', right: c ? c.right : '',
+    conf: lastEv.confidence, truth,
+    err: c ? coneError(c, truth) : '', hit: c ? coneContains(c, truth) : false, note: '',
+  });
+  savedSeq = lastEv.seq;
+  persist();
+  log(`測試記錄 #${lastEv.seq} 真實 ${truth}°`);
+  renderTest();
+});
+
+$('copyRec').addEventListener('click', async () => {
+  const csv = recordsCsv(records);
+  try {
+    await navigator.clipboard.writeText(csv);
+    $('copyRec').textContent = `已複製 ${records.length} 筆`;
+    setTimeout(() => { $('copyRec').textContent = '複製結果'; }, 2000);
+  } catch {
+    $('csvOut').hidden = false;                // clipboard blocked: let the user copy by hand
+    $('csvOut').value = csv;
+    $('csvOut').select();
+  }
+});
+
+$('clearRec').addEventListener('click', () => {
+  if (Date.now() - clearArmed > 3000) {        // two taps within 3 s, no browser dialog
+    clearArmed = Date.now();
+    $('clearRec').textContent = '再按一次清除';
+    setTimeout(() => { $('clearRec').textContent = '清除全部'; }, 3000);
+    return;
+  }
+  records = [];
+  savedSeq = null;
+  persist();
+  $('csvOut').hidden = true;
+  $('clearRec').textContent = '清除全部';
+  renderTest();
+});
+
+try {
+  if (localStorage.getItem(STORE + '.on')) { $('testMode').checked = true; testMode = true; }
+} catch {}
+renderTest();
 
 // Sample cones per simulated direction: [center, left edge, right edge] in degrees.
 const SIM_CONES = { 0: [-50, -70, -30], 1: [40, 20, 60], 2: [0, -80, 80] };

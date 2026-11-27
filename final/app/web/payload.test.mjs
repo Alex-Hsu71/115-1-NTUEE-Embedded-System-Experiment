@@ -155,3 +155,46 @@ test('parseStatus bLinked from fw_flags bit0', () => {
   assert.equal(parseStatus(dv(0, 0, 1, 1)).bLinked, true);
   assert.equal(parseStatus(dv(0, 0, 1, 0)).bLinked, false);
 });
+
+// ---- test mode: ground-truth marking ---------------------------------------
+import { bearingFromXY, angleDiff, coneError, coneContains, recordsCsv } from './payload.js';
+
+test('bearingFromXY: up is 0, clockwise, (-180, 180]', () => {
+  assert.equal(bearingFromXY(0, -10), 0);
+  assert.equal(bearingFromXY(10, 0), 90);
+  assert.equal(bearingFromXY(0, 10), 180);
+  assert.equal(bearingFromXY(-10, 0), -90);
+  assert.equal(bearingFromXY(10, -10), 45);
+});
+
+test('angleDiff wraps across the back', () => {
+  assert.equal(angleDiff(170, -170), -20);
+  assert.equal(angleDiff(-170, 170), 20);
+  assert.equal(angleDiff(30, 10), 20);
+  assert.equal(angleDiff(180, -180), 0);
+});
+
+test('coneError and coneContains, 360 mode', () => {
+  const c = { mode: '360', center: 178, left: 165, right: -170 };
+  assert.equal(coneError(c, -175), 7);
+  assert.equal(coneContains(c, -175), true);
+  assert.equal(coneContains(c, 150), false);
+  assert.equal(coneError({ mode: '360', center: 40, left: 25, right: 55 }, 90), 50);
+});
+
+test('mirrored cone counts the front/back mirror as a hit', () => {
+  const c = { mode: 'mirrored', center: 30, left: 10, right: 50 };
+  assert.equal(coneError(c, 150), 0);          // mirror of 30 is 150
+  assert.equal(coneContains(c, 150), true);
+  assert.equal(coneContains(c, 140), true);
+  assert.equal(coneContains(c, -30), false);
+});
+
+test('recordsCsv has a header and one line per record', () => {
+  const csv = recordsCsv([{ t: '15:03:21', seq: 5, mode: '360', center: 40, left: 25, right: 55,
+                            conf: 80, truth: 45, err: 5, hit: true, note: '' }]);
+  const lines = csv.trim().split('\n');
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0], 'time,seq,mode,center,left,right,conf,truth,err,hit,note');
+  assert.equal(lines[1], '15:03:21,5,360,40,25,55,80,45,5,1,');
+});

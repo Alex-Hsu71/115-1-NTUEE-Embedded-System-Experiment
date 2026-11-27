@@ -143,3 +143,50 @@ export function linkState({ gattConnected, lastStatusMs, nowMs, lastState }) {
   if (lastStatusMs == null || nowMs - lastStatusMs > HEARTBEAT_TIMEOUT_MS) return 'stale';
   return lastState;
 }
+
+// ---- test mode: compare events with the direction the user marks -----------
+// Bearings: degrees, 0 = front (up on the compass), clockwise, (-180, 180].
+
+const wrap180 = (d) => {
+  let x = ((d % 360) + 360) % 360;        // [0, 360)
+  if (x > 180) x -= 360;
+  return x === -180 ? 180 : x;
+};
+
+// SVG point (x right, y down) relative to the centre -> bearing.
+export function bearingFromXY(x, y) {
+  return wrap180(Math.round(Math.atan2(x, -y) * 180 / Math.PI));
+}
+
+// Signed a - b, wrapped to (-180, 180].
+export function angleDiff(a, b) {
+  return wrap180(a - b);
+}
+
+const absDiff = (a, b) => Math.abs(angleDiff(a, b));
+
+// Degrees between the cone centre and the true bearing. A mirrored (single-board)
+// cone also stands for its front/back mirror 180 - centre, so the nearer one counts.
+export function coneError(cone, truth) {
+  const e = absDiff(cone.center, truth);
+  return cone.mode === 'mirrored' ? Math.min(e, absDiff(180 - cone.center, truth)) : e;
+}
+
+function inSweep(from, to, truth) {           // clockwise sweep from -> to
+  const span = ((to - from) % 360 + 360) % 360;
+  const off = ((truth - from) % 360 + 360) % 360;
+  return off <= span;
+}
+
+export function coneContains(cone, truth) {
+  if (inSweep(cone.left, cone.right, truth)) return true;
+  return cone.mode === 'mirrored' && inSweep(180 - cone.right, 180 - cone.left, truth);
+}
+
+const CSV_COLS = ['time', 'seq', 'mode', 'center', 'left', 'right', 'conf', 'truth', 'err', 'hit', 'note'];
+
+export function recordsCsv(records) {
+  const cell = (v) => (typeof v === 'boolean' ? (v ? '1' : '0') : String(v ?? '').replace(/[,\n]/g, ' '));
+  const t = (r) => ({ time: r.t, ...r });
+  return [CSV_COLS.join(','), ...records.map((r) => CSV_COLS.map((k) => cell(t(r)[k])).join(','))].join('\n') + '\n';
+}
