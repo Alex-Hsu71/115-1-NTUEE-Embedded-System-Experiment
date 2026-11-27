@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "app_config.h"
 #include "link.h"
 #include "test_util.h"
 
@@ -136,6 +137,48 @@ static void test_clamp_ranges(void)
   CHECK(rx.valid == 0);
 }
 
+/* A frame whose CRC is fixed up after patching the payload. */
+static void reseal(uint8_t b[LINK_FRAME_LEN]) { b[15] = link_crc8(&b[2], 13); }
+
+static void test_rejects_bogus_payload(void)
+{
+  TEST_BEGIN("rejects_bogus_payload");
+  doa_frame_t f = sample_frame();
+  uint8_t b[LINK_FRAME_LEN];
+  link_parser_t p;
+  link_rx_t rx;
+
+  link_encode(&f, 1, b);                         /* NaN tdoa */
+  b[4] = 0x00; b[5] = 0x00; b[6] = 0xC0; b[7] = 0x7F;
+  reseal(b);
+  link_parser_init(&p);
+  CHECK(feed_all(&p, b, LINK_FRAME_LEN, &rx) == 0);
+
+  link_encode(&f, 1, b);                         /* +inf tdoa */
+  b[4] = 0x00; b[5] = 0x00; b[6] = 0x80; b[7] = 0x7F;
+  reseal(b);
+  link_parser_init(&p);
+  CHECK(feed_all(&p, b, LINK_FRAME_LEN, &rx) == 0);
+
+  f.tdoa_us = 2.0f * LINK_MAX_TDOA_US;           /* beyond the GCC lag search: corrupt */
+  link_encode(&f, 1, b);
+  link_parser_init(&p);
+  CHECK(feed_all(&p, b, LINK_FRAME_LEN, &rx) == 0);
+
+  f = sample_frame();                            /* unknown flag bits */
+  link_encode(&f, 1, b);
+  b[3] = 0x03;
+  reseal(b);
+  link_parser_init(&p);
+  CHECK(feed_all(&p, b, LINK_FRAME_LEN, &rx) == 0);
+  CHECK(p.ok == 0);
+
+  f.tdoa_us = (float)DOA_MAX_LAG * 1e6f / AUDIO_FS_HZ_ACTUAL;   /* largest real GCC lag: kept */
+  link_encode(&f, 2, b);
+  link_parser_init(&p);
+  CHECK(feed_all(&p, b, LINK_FRAME_LEN, &rx) == 1);
+}
+
 int main(void)
 {
   test_roundtrip();
@@ -145,5 +188,6 @@ int main(void)
   test_seq_gap_and_wrap();
   test_link_is_up();
   test_clamp_ranges();
+  test_rejects_bogus_payload();
   TEST_MAIN_END();
 }

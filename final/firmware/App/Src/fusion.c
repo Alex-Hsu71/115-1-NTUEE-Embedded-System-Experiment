@@ -147,6 +147,7 @@ int fusion_cone360(const doa_pair_t *pairs, int n, int b_front_sign, doa_cone_t 
   cone->center_deg = cone->left_deg = cone->right_deg = FUSION_ANGLE_UNKNOWN;
   for (int i = 0; i < n && m < (int)DOA_RING_LEN; i++) {
     float r = -pairs[i].s_a, f = (float)b_front_sign * pairs[i].s_b;
+    if (!isfinite(r) || !isfinite(f) || !isfinite(pairs[i].w) || !(pairs[i].w > 0.0f)) continue;
     if (hypotf(r, f) < FUSION_MIN_HORIZ) continue;
     float t = atan2f(r, f);
     th[m] = t * 57.2957795f;

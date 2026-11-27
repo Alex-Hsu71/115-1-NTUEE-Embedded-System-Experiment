@@ -447,6 +447,20 @@ static void test_event_fallback_few_pairs(void)
   CHECK(ev.mode == EVENT_MODE_MIRRORED);
 }
 
+static void test_cone360_ignores_non_finite(void)
+{
+  TEST_BEGIN("cone360_ignores_non_finite");
+  doa_pair_t p[10];
+  for (int i = 0; i < 9; i++) p[i] = pair_at(90);
+  p[9].s_a = NAN; p[9].s_b = 0.5f; p[9].w = 1.0f;
+  doa_cone_t c;
+  CHECK(fusion_cone360(p, 10, +1, &c) == 1);
+  CHECK_NEAR(c.center_deg, 90, 1);
+  p[9].s_a = -1.0f; p[9].s_b = 0.0f; p[9].w = INFINITY;
+  CHECK(fusion_cone360(p, 10, +1, &c) == 1);
+  CHECK_NEAR(c.center_deg, 90, 1);
+}
+
 int main(void)
 {
   set_scores();
@@ -484,5 +498,6 @@ int main(void)
   test_event_360_behind_uncertain_dir();
   test_event_fallback_link_down();
   test_event_fallback_few_pairs();
+  test_cone360_ignores_non_finite();
   TEST_MAIN_END();
 }

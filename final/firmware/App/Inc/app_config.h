@@ -102,6 +102,9 @@
 #define LINK_BAUD              115200u
 #define LINK_PAIR_TOL_MS       20u         /* A/B frames pair if stamps differ by <= this */
 #define LINK_TIMEOUT_MS        500u        /* no good B frame for this long -> link down */
+/* Largest tdoa doa_process can output: GCC lag search +-DOA_MAX_LAG (+1 for the
+ * sub-sample peak) plus offset margin. Anything larger on the link is corrupt. */
+#define LINK_MAX_TDOA_US       ((float)(DOA_MAX_LAG + 1) * 1e6f / AUDIO_FS_HZ_ACTUAL + 10.0f)
 #define FUSION_MIN_HORIZ       0.15f       /* |(r,f)| below this: source overhead, pair dropped */
 #define B_FRONT_SIGN           (+1)        /* front gives B tdoa > 0; calibrated 2026-11-27 (doa-360.md) */
 

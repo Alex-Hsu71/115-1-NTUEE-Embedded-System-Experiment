@@ -1,6 +1,7 @@
 /* Board B -> board A DOA link frame codec (see link.h). */
 #include "link.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "app_config.h"
@@ -88,7 +89,9 @@ int link_parser_feed(link_parser_t *p, uint8_t byte, link_rx_t *out)
       p->crc_err++;
       return 0;
     }
+    if ((p->buf[3] & ~1u) != 0u) { p->bad++; return 0; }
     decode(p->buf, out);
+    if (!isfinite(out->tdoa_us) || fabsf(out->tdoa_us) > LINK_MAX_TDOA_US) { p->bad++; return 0; }
     if (p->have_seq && out->seq != (uint8_t)(p->last_seq + 1u)) p->seq_gap++;
     p->have_seq = 1;
     p->last_seq = out->seq;
