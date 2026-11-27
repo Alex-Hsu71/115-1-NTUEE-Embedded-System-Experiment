@@ -4,7 +4,7 @@ name: Deploy web app to Pages
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths: ['final/app/web/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
