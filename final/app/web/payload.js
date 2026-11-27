@@ -13,11 +13,14 @@ const STATES = ['idle', 'listening', 'cooldown'];
 const KEYWORD_NAMES = {};
 const DEFAULT_NAME = '小明';
 
-// Event is 4 bytes (seq, dir, conf, kw), or 7 bytes with the DOA cone appended:
-// center, left edge, right edge as int8 degrees, -90 (left) .. 0 (front) .. +90 (right).
+// Event is 4 bytes (seq, dir, conf, kw); 7 bytes with the single-board cone appended
+// (center, left, right as int8 degrees -90 left .. 0 front .. +90 right, front/back mirrored);
+// or 11 bytes (dual-board firmware): mode (0 mirrored, 1 = 360) then center, left, right
+// as int16 LE. In 360 mode angles are bearings -180..180, 0 front, clockwise; left is the
+// counter-clockwise edge and may be numerically above right when the cone crosses the back.
 export function parseEvent(dv) {
-  if (dv.byteLength !== 4 && dv.byteLength !== 7) {
-    throw new Error(`Event 長度 ${dv.byteLength}，應為 4 或 7`);
+  if (![4, 7, 11].includes(dv.byteLength)) {
+    throw new Error(`Event 長度 ${dv.byteLength}，應為 4、7 或 11`);
   }
   const d = dv.getUint8(1);
   if (d >= DIRECTIONS.length) throw new Error(`未知方向值 ${d}`);
@@ -28,23 +31,65 @@ export function parseEvent(dv) {
     confidence: dv.getUint8(2),
     keywordId,
     name: KEYWORD_NAMES[keywordId] ?? DEFAULT_NAME,
-    cone: dv.byteLength === 7 ? parseCone(dv) : null,
+    cone: dv.byteLength === 7 ? parseCone(dv) : dv.byteLength === 11 ? parseCone16(dv) : null,
   };
 }
 
 // Firmware sends all three angles as INT8_MIN (FUSION_ANGLE_UNKNOWN) when it can't estimate a cone.
 const ANGLE_UNKNOWN = -128;
 
+const ANGLE_UNKNOWN_16 = -32768;
+
 function parseCone(dv) {
-  const cone = { center: dv.getInt8(4), left: dv.getInt8(5), right: dv.getInt8(6) };
-  if (Object.values(cone).every((v) => v === ANGLE_UNKNOWN)) return null;
+  return checkMirrored({ center: dv.getInt8(4), left: dv.getInt8(5), right: dv.getInt8(6) }, ANGLE_UNKNOWN);
+}
+
+function parseCone16(dv) {
+  const mode = dv.getUint8(4);
+  if (mode > 1) throw new Error(`未知模式 ${mode}`);
+  const a = { center: dv.getInt16(5, true), left: dv.getInt16(7, true), right: dv.getInt16(9, true) };
+  if (mode === 0) return checkMirrored(a, ANGLE_UNKNOWN_16);
+  if (Object.values(a).every((v) => v === ANGLE_UNKNOWN_16)) return null;
+  for (const v of Object.values(a)) {
+    if (v < -180 || v > 180) throw new Error(`方位 ${v}° 超出 ±180°`);
+  }
+  return { mode: '360', ...a };
+}
+
+function checkMirrored(angles, unknown) {
+  const cone = angles;
+  if (Object.values(cone).every((v) => v === unknown)) return null;
   for (const v of Object.values(cone)) {
     if (v < -90 || v > 90) throw new Error(`角度 ${v}° 超出 ±90°`);
   }
   if (!(cone.left <= cone.center && cone.center <= cone.right)) {
     throw new Error(`扇形邊界錯誤 ${cone.left}/${cone.center}/${cone.right}`);
   }
-  return cone;
+  return { mode: 'mirrored', ...cone };
+}
+
+// 360 cone as a clockwise sweep from the left edge: to (and center) are unwrapped so
+// that from <= center <= to.
+export function sector360({ center, left, right }) {
+  const to = right < left ? right + 360 : right;
+  const c = center < left ? center + 360 : center;
+  return { from: left, to, center: c };
+}
+
+const sideLabel = (b) => (Math.abs(b) >= 180 ? '正後' : b === 0 ? '正前' : b > 0 ? `右${b}°` : `左${-b}°`);
+
+function sectorName(c) {
+  const a = Math.abs(c);
+  const side = c > 0 ? '右' : '左';
+  if (a <= 15) return '正前方';
+  if (a >= 165) return '正後方';
+  if (a < 75) return `${side}前方 ${a}°`;
+  if (a <= 105) return `${side}方 ${a}°`;
+  return `${side}後方 ${a}°`;
+}
+
+export function bearingText({ center, left, right }) {
+  return `${sectorName(center)}（範圍 ${sideLabel(left)}～${sideLabel(right)}）`;
 }
 
 // Two mics can't tell front from back, so the cone is drawn twice: in front and mirrored behind.
@@ -69,10 +114,12 @@ export function parseStatus(dv) {
   if (dv.byteLength !== 4) throw new Error(`Status 長度 ${dv.byteLength}，應為 4`);
   const s = dv.getUint8(2);
   if (s >= STATES.length) throw new Error(`未知狀態值 ${s}`);
-  return { uptimeS: dv.getUint16(0, true), state: STATES[s], flags: dv.getUint8(3) };
+  const flags = dv.getUint8(3);
+  return { uptimeS: dv.getUint16(0, true), state: STATES[s], flags, bLinked: (flags & 1) !== 0 };
 }
 
 export function eventText(ev) {
+  if (ev.cone && ev.cone.mode === '360') return `聽到『${ev.name}』`;   // direction is in bearingText
   if (ev.direction === 'L') return `← 左側聽到『${ev.name}』`;
   if (ev.direction === 'R') return `右側聽到『${ev.name}』 →`;
   return `聽到『${ev.name}』，方向不確定`;

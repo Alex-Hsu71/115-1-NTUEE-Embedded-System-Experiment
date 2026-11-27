@@ -15,3 +15,7 @@ Web Bluetooth 只能在 HTTPS 或 localhost 使用，所以透過 USB 把手機�
 ## 測試
 
 `cd app/web && node --test`（Node 18+）
+
+## 雙板 360°
+
+韌體用兩塊板子時（設計見 `docs/superpowers/specs/2026-11-27-dual-board-360-doa-design.md`），Event 是 11 bytes，mode = 1 時畫成單一 360° 扇形（0° 正前、順時針），狀態列顯示「雙板」；B 板沒接時 mode = 0，照舊畫前後鏡像扇形並顯示「單板」。舊韌體的 4 / 7 bytes Event 也還能解析。「模擬 360」按鈕可以不接板子測畫面。

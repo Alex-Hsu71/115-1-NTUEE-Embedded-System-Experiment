@@ -31,7 +31,7 @@
   #angle { font-size: 17px; }
   #angle:empty { display: none; }
   #compass { width: 100%; max-width: 280px; margin: 0 auto; display: block; }
-  #compass[hidden], #arrow[hidden] { display: none; }
+  #compass[hidden], #arrow[hidden], #compass [hidden] { display: none; }
   #compass .ring { fill: none; stroke: var(--line); stroke-width: 1.5; }
   #compass .axis { stroke: var(--line); stroke-width: 1; }
   #compass .label { fill: var(--muted); font-size: 13px; text-anchor: middle; dominant-baseline: central; }
@@ -88,6 +88,10 @@
     <button data-sim="1">模擬 右</button>
     <button data-sim="2">模擬 不確定</button>
   </div>
+  <div class="row">
+    <button data-sim360="0">模擬 360 右前</button>
+    <button data-sim360="1">模擬 360 正後</button>
+  </div>
   <h2>事件紀錄（最近 20 筆）</h2>
   <ul id="log"></ul>
 </main>
@@ -95,6 +99,7 @@
 import {
   DEVICE_NAME, SERVICE_UUID, EVENT_UUID, STATUS_UUID,
   parseEvent, parseStatus, eventText, createEventFilter, linkState, coneSectors, angleText,
+  sector360, bearingText,
 } from './payload.js';
 
 const LOG_MAX = 20;
@@ -108,6 +113,7 @@ let everConnected = false;
 let connecting = false;
 let lastStatusMs = null;
 let lastState = null;
+let lastBLinked = null;
 let simSeq = 200;
 
 const time = () => new Date().toLocaleTimeString('zh-TW', { hour12: false });
@@ -125,15 +131,16 @@ function onEventValue(dv, source) {
   // Only real BLE events go through the dedup filter, so a simulated seq can't swallow a real one.
   if (source === 'BLE' && !filter.isNew(ev.seq)) return;
   if (navigator.vibrate) navigator.vibrate(300);
-  $('card').dataset.dir = ev.direction;
+  // 360 mode knows front from back: never colour it as uncertain
+  $('card').dataset.dir = ev.cone && ev.cone.mode === '360' ? '360' : ev.direction;
   $('arrow').textContent = ARROWS[ev.direction];
   $('arrow').hidden = !!ev.cone;
   $('compass').toggleAttribute('hidden', !ev.cone);   // SVG has no .hidden property
   if (ev.cone) drawCone(ev.cone);
   $('text').textContent = eventText(ev);
-  $('angle').textContent = ev.cone ? angleText(ev.cone) : '';
+  $('angle').textContent = !ev.cone ? '' : ev.cone.mode === '360' ? bearingText(ev.cone) : angleText(ev.cone);
   $('meta').textContent = `信心 ${ev.confidence}% · #${ev.seq} · ${time()}`;
-  const coneLog = ev.cone ? ` ${ev.cone.left}/${ev.cone.center}/${ev.cone.right}°` : '';
+  const coneLog = ev.cone ? ` ${ev.cone.mode} ${ev.cone.left}/${ev.cone.center}/${ev.cone.right}°` : '';
   log(`${source} #${ev.seq} ${ev.direction} ${ev.confidence}% kw=${ev.keywordId}${coneLog}`);
 }
 
@@ -157,11 +164,17 @@ const setRay = (id, deg) => {
 };
 
 function drawCone(cone) {
-  const { front, back } = coneSectors(cone);
+  const single = cone.mode === '360';         // two boards: one sector, no mirror image
+  const front = single ? sector360(cone) : coneSectors(cone).front;
   $('frontFan').setAttribute('d', fanPath(front));
-  $('backFan').setAttribute('d', fanPath(back));
   setRay('frontRay', front.center);
-  setRay('backRay', back.center);
+  $('backFan').toggleAttribute('hidden', single);
+  $('backRay').toggleAttribute('hidden', single);
+  if (!single) {
+    const { back } = coneSectors(cone);
+    $('backFan').setAttribute('d', fanPath(back));
+    setRay('backRay', back.center);
+  }
 }
 
 function onStatusValue(dv) {
@@ -169,6 +182,7 @@ function onStatusValue(dv) {
     const st = parseStatus(dv);
     lastStatusMs = Date.now();
     lastState = st.state;
+    lastBLinked = st.bLinked;
   } catch (e) { log(`封包錯誤：${e.message}`); }
 }
 
@@ -183,7 +197,9 @@ const STATUS_VIEW = {
 function renderStatus() {
   const s = linkState({ gattConnected, lastStatusMs, nowMs: Date.now(), lastState });
   const [text, kind] = STATUS_VIEW[s]();
-  $('statusText').textContent = connecting ? '連線中…' : text;
+  const boards = s !== 'disconnected' && s !== 'stale' && lastBLinked !== null
+    ? (lastBLinked ? ' · 雙板' : ' · 單板') : '';
+  $('statusText').textContent = connecting ? '連線中…' : text + boards;
   $('status').dataset.kind = connecting ? 'warn' : kind;
   $('connect').disabled = connecting || gattConnected || !navigator.bluetooth;
   $('connect').textContent = gattConnected ? '已連線' : (device ? '重新連線' : '連線');
@@ -243,6 +259,18 @@ document.querySelectorAll('[data-sim]').forEach((b) => b.addEventListener('click
   const bytes = Int8Array.of(0, dir, 80, 0, ...SIM_CONES[dir]);
   bytes[0] = (simSeq << 24) >> 24;   // seq is u8 on the wire; store it as the same bit pattern
   onEventValue(new DataView(bytes.buffer), '模擬');
+}));
+
+// 360 samples (dual board): [center, left edge, right edge] bearings, 0 = front, clockwise.
+const SIM_360 = { 0: [40, 25, 55], 1: [178, 165, -170] };
+document.querySelectorAll('[data-sim360]').forEach((b) => b.addEventListener('click', () => {
+  simSeq = (simSeq + 1) & 0xff;
+  const [c, l, r] = SIM_360[Number(b.dataset.sim360)];
+  const dv = new DataView(new ArrayBuffer(11));
+  dv.setUint8(0, simSeq); dv.setUint8(1, c >= 10 && c <= 170 ? 1 : c <= -10 && c >= -170 ? 0 : 2);
+  dv.setUint8(2, 80); dv.setUint8(3, 0); dv.setUint8(4, 1);
+  dv.setInt16(5, c, true); dv.setInt16(7, l, true); dv.setInt16(9, r, true);
+  onEventValue(dv, '模擬');
 }));
 
 renderStatus();
