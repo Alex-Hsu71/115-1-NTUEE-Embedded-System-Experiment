@@ -91,6 +91,39 @@ int fusion_cone(const doa_frame_t *frames, int n, doa_cone_t *cone)
   return 1;
 }
 
+static float tdoa_to_sin(float tdoa_us)
+{
+  float s = tdoa_us / DOA_TDOA_ENDFIRE_US;
+  return s > 1.0f ? 1.0f : s < -1.0f ? -1.0f : s;
+}
+
+int fusion_pair(const doa_frame_t *a, int na, const doa_frame_t *b, int nb, uint32_t tol_ms,
+                doa_pair_t *out, int max)
+{
+  static uint8_t used[DOA_RING_LEN];
+  int m = 0;
+  if (nb > (int)DOA_RING_LEN) nb = (int)DOA_RING_LEN;
+  memset(used, 0, sizeof used);
+
+  for (int i = 0; i < na && m < max; i++) {
+    if (!a[i].valid) continue;
+    int best = -1;
+    uint32_t best_dt = 0;
+    for (int j = 0; j < nb; j++) {
+      if (!b[j].valid || used[j]) continue;
+      uint32_t dt = a[i].t_ms > b[j].t_ms ? a[i].t_ms - b[j].t_ms : b[j].t_ms - a[i].t_ms;
+      if (best < 0 || dt < best_dt) { best = j; best_dt = dt; }
+    }
+    if (best < 0 || best_dt > tol_ms) continue;
+    used[best] = 1;
+    out[m].s_a = tdoa_to_sin(a[i].tdoa_us);
+    out[m].s_b = tdoa_to_sin(b[best].tdoa_us);
+    out[m].w = sqrtf(powf(10.0f, a[i].energy_db / 10.0f) * powf(10.0f, b[best].energy_db / 10.0f));
+    m++;
+  }
+  return m;
+}
+
 int fusion_on_scores(const int8_t *scores, int n_classes, uint32_t t_ms,
                      const doa_frame_t *frames, int n_frames, kw_event_t *ev)
 {

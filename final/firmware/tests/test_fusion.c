@@ -263,6 +263,48 @@ static void test_event_dir_unknown_cone_uncertain(void)
   CHECK(ev.dir == DIR_UNCERTAIN);
 }
 
+/* ---- A/B frame pairing ------------------------------------------------- */
+static void test_pair_nearest(void)
+{
+  TEST_BEGIN("pair_nearest");
+  doa_frame_t a[3] = { mk(0, 0, 1), mk(20, 0, 1), mk(40, 0, 1) };
+  doa_frame_t b[3] = { mk(3, 0, 1), mk(25, 0, 1), mk(58, 0, 1) };
+  doa_pair_t out[8];
+  CHECK(fusion_pair(a, 3, b, 3, 20, out, 8) == 3);
+  b[2] = mk(61, 0, 1);
+  CHECK(fusion_pair(a, 3, b, 3, 20, out, 8) == 2);
+}
+
+static void test_pair_skips_invalid(void)
+{
+  TEST_BEGIN("pair_skips_invalid");
+  doa_frame_t a[1] = { mk(20, 0, 1) };
+  doa_frame_t b[2] = { mk(22, 0, 0), mk(45, 0, 1) };
+  doa_pair_t out[4];
+  CHECK(fusion_pair(a, 1, b, 2, 20, out, 4) == 0);
+}
+
+static void test_pair_b_used_once(void)
+{
+  TEST_BEGIN("pair_b_used_once");
+  doa_frame_t a[2] = { mk(0, 0, 1), mk(10, 0, 1) };
+  doa_frame_t b[1] = { mk(5, 0, 1) };
+  doa_pair_t out[4];
+  CHECK(fusion_pair(a, 2, b, 1, 20, out, 4) == 1);
+}
+
+static void test_pair_values(void)
+{
+  TEST_BEGIN("pair_values");
+  doa_frame_t a = { 100, DOA_TDOA_ENDFIRE_US, 15.0f, -20.0f, 1 };
+  doa_frame_t b = { 105, -0.5f * DOA_TDOA_ENDFIRE_US, 15.0f, -20.0f, 1 };
+  doa_pair_t out[1];
+  CHECK(fusion_pair(&a, 1, &b, 1, 20, out, 1) == 1);
+  CHECK_NEAR(out[0].s_a, 1.0, 1e-6);
+  CHECK_NEAR(out[0].s_b, -0.5, 1e-6);
+  CHECK_NEAR(out[0].w, 0.01, 1e-6);
+}
+
 int main(void)
 {
   set_scores();
@@ -286,5 +328,9 @@ int main(void)
   test_event_dir_follows_cone_center();
   test_event_dir_right_from_cone();
   test_event_dir_unknown_cone_uncertain();
+  test_pair_nearest();
+  test_pair_skips_invalid();
+  test_pair_b_used_once();
+  test_pair_values();
   TEST_MAIN_END();
 }

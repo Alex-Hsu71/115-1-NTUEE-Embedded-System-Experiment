@@ -43,6 +43,19 @@ direction_t fusion_vote(const doa_frame_t *frames, int n, uint8_t *confidence);
  * valid frames or a cone wider than FUSION_CONE_MAX_DEG. */
 int fusion_cone(const doa_frame_t *frames, int n, doa_cone_t *cone);
 
+/* One board A frame paired with one board B frame. s_* = clamped
+ * tdoa / DOA_TDOA_ENDFIRE_US (sine of the angle from that board's broadside). */
+typedef struct {
+  float s_a, s_b;
+  float w;             /* sqrt(energy_A * energy_B), linear power */
+} doa_pair_t;
+
+/* Pairs each valid A frame with the valid B frame of nearest t_ms, if within
+ * tol_ms; each B frame is used at most once. B frames carry A's audio time of
+ * reception. Returns the number of pairs written (<= max). */
+int fusion_pair(const doa_frame_t *a, int na, const doa_frame_t *b, int nb, uint32_t tol_ms,
+                doa_pair_t *out, int max);
+
 /* Feeds one inference result at audio time t_ms. frames may include frames
  * older than the window; only t_ms - FUSION_WINDOW_MS < frame.t_ms count.
  * Returns 1 and fills ev when a keyword event fires. */
