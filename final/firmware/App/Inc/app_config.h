@@ -7,7 +7,6 @@
 /* ---- Audio capture ---------------------------------------------------- */
 #define AUDIO_FS_HZ            48000u      /* nominal capture rate              */
 #define AUDIO_FS_HZ_ACTUAL     48076.92f   /* 120 MHz / 39 / 64 (DFSDM sinc3)   */
-#define AUDIO_LEFT_CHANNEL     2           /* DFSDM channel wired as "left" (calibrated) */
 #define AUDIO_BLOCK_MS         20u
 #define AUDIO_BLOCK_SAMPLES    960u        /* per channel, 20 ms @ 48 kHz       */
 
@@ -23,9 +22,13 @@
 #define BOARD_ROLE_B           0           /* 1 = board B (DOA streamer), set by CMake BOARD_ROLE */
 #endif
 #if BOARD_ROLE_B
-#define DOA_TDOA_OFFSET_US     0.0f        /* board B: placeholder until calibrated (docs/measurements/doa-360.md) */
+#define AUDIO_LEFT_CHANNEL     2           /* DFSDM channel wired as "left" (calibrated) */
+#define DOA_TDOA_OFFSET_US     2.6f        /* board B voice calibration 2026-11-27, docs/measurements/doa-360.md */
 #else
-#define DOA_TDOA_OFFSET_US     2.5f        /* voice calibration 2026-11-19, docs/measurements/doa-lr.md */
+/* Board A's front is the side the user marked on 2026-11-27, the opposite of the
+ * 2026-11-19 single-board front: channels swapped, so the 2.5 us offset flips sign. */
+#define AUDIO_LEFT_CHANNEL     1           /* DFSDM channel wired as "left" (was 2 before 2026-11-27) */
+#define DOA_TDOA_OFFSET_US     (-2.5f)     /* voice calibration 2026-11-19 (docs/measurements/doa-lr.md), sign flipped with the channels */
 #endif
 #define DOA_RING_LEN           75u         /* 1.5 s of 20 ms frames             */
 #define MIC_SPACING_M          0.021f
@@ -100,12 +103,14 @@
 #define LINK_PAIR_TOL_MS       20u         /* A/B frames pair if stamps differ by <= this */
 #define LINK_TIMEOUT_MS        500u        /* no good B frame for this long -> link down */
 #define FUSION_MIN_HORIZ       0.15f       /* |(r,f)| below this: source overhead, pair dropped */
-#define B_FRONT_SIGN           (+1)        /* which way board B was turned; set by calibration */
+#define B_FRONT_SIGN           (+1)        /* front gives B tdoa > 0; calibrated 2026-11-27 (doa-360.md) */
 
 /* ---- BLE / monitor ---------------------------------------------------- */
 #define BLE_STATUS_PERIOD_MS   2000u
 #define MONITOR_PERIOD_MS      1000u
-#define DOA_TRACE_VALID        0           /* 1: print every valid DOA frame (calibration) */
+#ifndef DOA_TRACE_VALID
+#define DOA_TRACE_VALID        0           /* 1: print every valid DOA frame (calibration); -DDOA_TRACE_VALID=1 */
+#endif
 #define KWD_TRACE              1           /* 1: print "#KWS" when a keyword scores above 50% */
 
 #endif /* APP_CONFIG_H */
